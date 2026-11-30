@@ -19,7 +19,7 @@
 
 | 雲 | 匯出內容 | 格式 | 指南 |
 |---|---|---|---|
-| AWS | **CUR 2.0** 與 **FOCUS 1.0** 兩份匯出（Data Exports） | Parquet 或 CSV（gzip） | [`aws.md`](aws.md) |
+| AWS | **CUR 2.0** 與 **FOCUS 1.0** 兩份匯出（Data Exports） | Parquet | [`aws.md`](aws.md) |
 | Azure | **Cost and usage details (actual)** 與 **FOCUS** 兩份成本匯出（Cost Management）；actual 目前讀得到 MCA 帳戶與 CSP 訂閱，見 [`azure.md`](azure.md) | CSV（可 gzip） | [`azure.md`](azure.md) |
 | GCP | **Detailed usage cost** 與 **Pricing** 兩份 BigQuery 匯出（不是 FOCUS 檔） | Avro | [`gcp.md`](gcp.md) |
 

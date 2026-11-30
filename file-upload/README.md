@@ -19,7 +19,7 @@ Use it for a **one-time import** of past months, or, if you can keep sending fil
 
 | Cloud | Export | Format | Guide |
 |---|---|---|---|
-| AWS | **CUR 2.0** and **FOCUS 1.0** exports (Data Exports) | Parquet or CSV (gzip) | [`aws.md`](aws.md) |
+| AWS | **CUR 2.0** and **FOCUS 1.0** exports (Data Exports) | Parquet | [`aws.md`](aws.md) |
 | Azure | **Cost and usage details (actual)** and **FOCUS** cost exports (Cost Management); actual cost is read from MCA billing accounts and CSP subscriptions today, see [`azure.md`](azure.md) | CSV (gzip optional) | [`azure.md`](azure.md) |
 | GCP | **Detailed usage cost** and **Pricing** BigQuery exports (not a FOCUS file) | Avro | [`gcp.md`](gcp.md) |
 
