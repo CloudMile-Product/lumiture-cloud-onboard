@@ -18,7 +18,7 @@ Do these steps twice, once per export in the table above.
 1. Open **Billing and Cost Management → Data Exports → Create export**.
 2. Type **Standard data export**, and choose the table: **CUR 2.0**, or **FOCUS 1.0 with AWS columns**.
 3. Set the table settings from the table above. For FOCUS 1.0 the data has **hourly** granularity only; selectable granularity starts with FOCUS 1.2 ([AWS](https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-focus-1-2-migrating.html)). Stay on FOCUS 1.0 unless LumiTure tells you it accepts 1.2.
-4. Format **Parquet**. It is what LumiTure's own onboarding creates and the only format tested end to end; ask LumiTure before sending GZIP CSV. The first delivery can take up to a day after you create the export. AWS can restate the previous billing period for up to two weeks after it ends, so send a month only once it is final.
+4. Format **Parquet** (or GZIP CSV). The first delivery can take up to a day after you create the export. AWS can restate the previous billing period for up to two weeks after it ends, so send a month only once it is final.
 5. Choose an S3 bucket **in your own account** (keep it private), give each export its own S3 prefix (for example `cur2` and `focus`), choose to **overwrite** the existing export file rather than create a new file each time, then create the export. If the bucket uses a customer-managed KMS key, its key policy must allow the Data Exports service, or delivery fails.
 6. Download **every file of each delivered period** (the data files plus the manifest) from your bucket and send them with [`upload.sh`](upload.sh), or skip the download and [send by direct copy](#send-by-direct-copy).
 

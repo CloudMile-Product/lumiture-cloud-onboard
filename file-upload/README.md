@@ -19,11 +19,9 @@ Use it for a **one-time import** of past months, or, if you can keep sending fil
 
 | Cloud | Export | Format | Guide |
 |---|---|---|---|
-| AWS | **CUR 2.0** and **FOCUS 1.0** exports (Data Exports) | Parquet | [`aws.md`](aws.md) |
-| Azure | **Cost and usage details (actual)** and **FOCUS** cost exports (Cost Management); actual cost is read from MCA billing accounts and CSP subscriptions today, see [`azure.md`](azure.md) | CSV, uncompressed; FOCUS version 1.0 | [`azure.md`](azure.md) |
+| AWS | **CUR 2.0** and **FOCUS 1.0** exports (Data Exports) | Parquet or CSV (gzip) | [`aws.md`](aws.md) |
+| Azure | **Cost and usage details (actual)** and **FOCUS** cost exports (Cost Management); actual cost is read from MCA billing accounts and CSP subscriptions today, see [`azure.md`](azure.md) | CSV (gzip optional) | [`azure.md`](azure.md) |
 | GCP | **Detailed usage cost** and **Pricing** BigQuery exports (not a FOCUS file) | Avro | [`gcp.md`](gcp.md) |
-
-The formats above are the ones tested end to end. Ask LumiTure before sending another one (GZIP CSV, a later FOCUS version).
 
 For GCP send the two BigQuery exports, not a FOCUS file. Avro (not CSV) keeps nested columns such as `labels`, `credits` and `project`. Resource utilization (rightsizing) data is **not** part of this path; the detailed usage cost export above is billing data and is included. Features that look only at the most recent days (anomaly detection, LumiTag) have little or nothing to show for a month that is uploaded after it has closed.
 
@@ -63,7 +61,7 @@ LumiTure gives you the details privately; nothing about LumiTure's storage is pu
 
 1. **Upload URL.** LumiTure sends a signed URL that allows an **upload** only and **expires**. Run `./upload.sh <file>` and paste the URL when prompted: the script never takes the URL as an argument, so it stays out of your shell history and the process list. To script it, pipe the URL in: `printf '%s' "$URL" | ./upload.sh <file>`. Treat the URL as a password until it expires.
    - **Reuse and overwrite.** A URL is not single-use: until it expires it can be used again. Whether a second upload overwrites the first depends on the cloud and how the URL was signed: an S3 presigned PUT URL and an Azure SAS URL with write permission overwrite; an Azure create-only SAS URL and a GCS signed URL for an identity that only has `roles/storage.objectCreator` refuse the second upload.
-   - **Headers.** A URL signed with headers (for example `Content-Type`, or a checksum of the file) needs the same headers passed to `upload.sh` as extra arguments.
+   - **Headers.** A URL signed with headers (for example `Content-Type`) needs the same headers passed to `upload.sh` as extra arguments.
    - **Size.** A single upload is one HTTP PUT, so tell LumiTure the file sizes first; very large files may need another method.
    - **A whole folder with one URL (Azure).** LumiTure can issue one URL for a run folder instead of one per partition: see [`azure.md`](azure.md#send-a-whole-run-with-one-url).
 2. **Direct copy with an identity of your own (many files, or a recurring feed).** You name an identity in your cloud (a service account, an IAM role) and LumiTure lets it **write** to a LumiTure location in the **same cloud**; it cannot read or list what is there. You then copy the export folder from your bucket to that location with one command, without downloading anything. This has been tested on GCP and AWS: the commands and their limits are in [`gcp.md`](gcp.md#send) and [`aws.md`](aws.md#send-by-direct-copy). On Azure, a grant to an identity from another tenant is more involved and has not been tested: use the folder URL above.
