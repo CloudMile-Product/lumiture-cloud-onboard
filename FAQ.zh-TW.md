@@ -65,4 +65,4 @@ GCP 與 Azure 的逐步授權說明見 [`README.zh-TW.md`](README.zh-TW.md)。
 
 ## Q8. 貴司無法授權 IAM 給 LumiTure，怎麼辦？
 
-走檔案上傳：客戶在自己的雲端匯出帳單，再用我們提供的一次性上傳網址上傳，LumiTure 不讀取客戶雲端的任何資料。這條路**只有帳單，沒有用量指標**，因此沒有 Rightsizing。步驟見 [`file-upload/README.zh-TW.md`](file-upload/README.zh-TW.md)。
+走檔案上傳：客戶在自己的雲端匯出帳單，再用我們提供的限時上傳網址上傳，或由客戶自己的身分直接複製到 LumiTure 指定的位置，LumiTure 不讀取客戶雲端的任何資料。這條路**只有帳單，沒有用量指標**，因此沒有 Rightsizing。步驟見 [`file-upload/README.zh-TW.md`](file-upload/README.zh-TW.md)。

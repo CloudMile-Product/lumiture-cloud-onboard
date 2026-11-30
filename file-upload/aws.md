@@ -18,9 +18,9 @@ Do these steps twice, once per export in the table above.
 1. Open **Billing and Cost Management → Data Exports → Create export**.
 2. Type **Standard data export**, and choose the table: **CUR 2.0**, or **FOCUS 1.0 with AWS columns**.
 3. Set the table settings from the table above. For FOCUS 1.0 the data has **hourly** granularity only; selectable granularity starts with FOCUS 1.2 ([AWS](https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-focus-1-2-migrating.html)). Stay on FOCUS 1.0 unless LumiTure tells you it accepts 1.2.
-4. Format **Parquet** (or GZIP CSV). The first delivery can take up to a day after you create the export. AWS can restate the previous billing period for up to two weeks after it ends, so send a month only once it is final.
+4. Format **Parquet**. It is what LumiTure's own onboarding creates and the only format tested end to end; ask LumiTure before sending GZIP CSV. The first delivery can take up to a day after you create the export. AWS can restate the previous billing period for up to two weeks after it ends, so send a month only once it is final.
 5. Choose an S3 bucket **in your own account** (keep it private), give each export its own S3 prefix (for example `cur2` and `focus`), choose to **overwrite** the existing export file rather than create a new file each time, then create the export. If the bucket uses a customer-managed KMS key, its key policy must allow the Data Exports service, or delivery fails.
-6. Download **every file of each delivered period** (the data files plus the manifest) from your bucket and send them with [`upload.sh`](upload.sh).
+6. Download **every file of each delivered period** (the data files plus the manifest) from your bucket and send them with [`upload.sh`](upload.sh), or skip the download and [send by direct copy](#send-by-direct-copy).
 
 ## CLI route
 
@@ -70,6 +70,22 @@ Replace `YOUR_BUCKET` with a new bucket name and `ACCOUNT_ID` with your 12-digit
 `<prefix>` is the S3 prefix you set (`cur2` and `focus` in the example requests). Note the spelling: **uppercase** `BILLING_PERIOD=` for CUR 2.0, **lowercase** `billing_period=` for FOCUS; S3 key names are case-sensitive. A month can have several data files: send **all** of them and the manifest, and tell LumiTure which export and month each belongs to.
 
 **File size.** Hourly CUR 2.0 with resource IDs is much larger than FOCUS. Tell LumiTure the size of every file before asking for upload URLs (see [How to send](README.md#how-to-send)).
+
+## Send by direct copy
+
+Instead of downloading the files and asking for one upload URL each, an identity of yours can copy them from your bucket straight to the LumiTure bucket. Tell LumiTure the ARN of the IAM role or user that will run the copy. LumiTure allows it `s3:PutObject` at a destination and gives you that destination for each export. In your own account, the same identity needs `s3:ListBucket` and `s3:GetObject` on your export bucket, and `s3:PutObject` on the LumiTure destination.
+
+```bash
+aws s3 cp s3://YOUR_BUCKET/<prefix>/<export name>/data/ s3://<destination from LumiTure>/ --recursive --copy-props none
+```
+
+Run it once per export. The `billing_period=YYYY-MM/` (CUR 2.0: `BILLING_PERIOD=YYYY-MM/`) folders are kept, which is the layout LumiTure reads. To send one month only, copy `…/data/billing_period=YYYY-MM/` to `<destination>/billing_period=YYYY-MM/`.
+
+- **Keep `--copy-props none`.** Without it the CLI also reads the tags of the source objects and stops with `AccessDenied` on `GetObjectTagging`, unless the identity has `s3:GetObjectTagging` on your bucket.
+- **Do not use `aws s3 sync`.** It lists the destination, which the identity is not allowed to do.
+- **Sending again overwrites.** Copying the same file names again replaces the earlier copy. The identity cannot read, list or delete anything at the destination.
+
+In a test, a role limited in this way copied one month of both exports, and the files loaded with the same row counts as the same files sent through upload URLs. The role and the destination were in one account, so the cross-account side of the grant has not been exercised.
 
 ## Past months
 
