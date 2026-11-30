@@ -11,25 +11,28 @@
 ## 流程
 
 1. 依下方各雲指南，在自己的雲端**匯出**帳單檔。
-2. **告知 LumiTure** 手上有哪些檔案（各雲、各月份的檔名與大小）。
-3. **LumiTure 為每個檔案提供一個上傳網址**。一個網址只對應一個檔名且會過期，因此要等檔案清單確定後才能核發。
-4. 用 [`upload.sh`](upload.sh) 把每個檔案上傳到對應的網址。
+2. **告知 LumiTure** 要送什麼。各雲分別說明：資料所屬的帳戶（AWS 管理帳戶 ID、Azure 匯出範圍、GCP 帳單帳戶 ID）、月份、每個檔案來自哪一份匯出，以及檔名與大小。
+3. **約定傳送方式**。LumiTure 會為每個檔案提供一個上傳網址，或讓貴司自己的身分把檔案直接複製到 LumiTure 的位置（見[如何傳送](#如何傳送)）。一個網址只對應一個檔名且會過期，因此要等檔案清單確定後才能核發。GCP 一個月有數十個檔，請用直接複製。
+4. **傳送**檔案：用 [`upload.sh`](upload.sh) 把每個檔案上傳到對應的網址，或用一個複製指令送出整個資料夾。
 
 ## 要匯出什麼
 
 | 雲 | 匯出內容 | 格式 | 指南 |
 |---|---|---|---|
-| AWS | **CUR 2.0** 與 **FOCUS 1.0** 兩份匯出（Data Exports） | Parquet 或 CSV（gzip） | [`aws.md`](aws.md) |
-| Azure | **Cost and usage details (actual)** 與 **FOCUS** 兩份成本匯出（Cost Management）；actual 目前只讀得到 MCA 帳戶，見 [`azure.md`](azure.md) | CSV（可 gzip） | [`azure.md`](azure.md) |
+| AWS | **CUR 2.0** 與 **FOCUS 1.0** 兩份匯出（Data Exports） | Parquet | [`aws.md`](aws.md) |
+| Azure | **Cost and usage details (actual)** 與 **FOCUS** 兩份成本匯出（Cost Management）；actual 目前讀得到 MCA 帳戶與 CSP 訂閱，見 [`azure.md`](azure.md) | CSV（未壓縮）；FOCUS 版本 1.0 | [`azure.md`](azure.md) |
 | GCP | **Detailed usage cost** 與 **Pricing** 兩份 BigQuery 匯出（不是 FOCUS 檔） | Avro | [`gcp.md`](gcp.md) |
 
-GCP 請送這兩份 BigQuery 匯出，而不是 FOCUS 檔。用 Avro 而非 CSV，是為了保留 `labels`、`credits`、`project` 等巢狀欄位。資源使用率（rightsizing）資料**不在**這條路徑內；上表的 detailed usage cost 屬於帳單資料，**包含在內**。
+上表是完整實測過的格式。要送其他格式（GZIP CSV、較新的 FOCUS 版本）之前，請先詢問 LumiTure。
+
+GCP 請送這兩份 BigQuery 匯出，而不是 FOCUS 檔。用 Avro 而非 CSV，是為了保留 `labels`、`credits`、`project` 等巢狀欄位。資源使用率（rightsizing）資料**不在**這條路徑內；上表的 detailed usage cost 屬於帳單資料，**包含在內**。只看最近幾天的功能（異常偵測、LumiTag），對月結後才上傳的月份幾乎沒有資料可顯示。
 
 ## 開始之前
 
 - **權限。** 各指南會列出執行者需要的權限。請及早詢問雲端管理員：建立匯出、bucket 與角色指派通常受到限制。
 - **歷史資料。** 各雲能提供多少過去月份不同：新建的 AWS 匯出可能不含更早的月份；Azure 可針對過去月份重跑匯出，入口網站最多 13 個月；GCP 帳單匯出在剛啟用時會回補到上個月初（multi-region dataset），或從啟用當天開始（單一 region），所以已運作一段時間的匯出本來就含有更早的月份；新匯出最多可能要五天才補完，而 GCP pricing 完全不回補。匯出前請先與 LumiTure 確認您能提供什麼。
-- **何時可以送某個月。** 雲端匯出在該月結束前會持續修正（Azure、AWS 的檔案是當月累計，GCP 的資料列可能延遲抵達）。請在該月已結束、帳單定案後再送，且每個期間只送一次。要重送前請先告知 LumiTure，因為重送的檔案可能被匯入兩次。
+- **何時可以送某個月。** 雲端匯出在該月結束前會持續修正（Azure、AWS 的檔案是當月累計，GCP 的資料列可能延遲抵達：在一個測試月份中，略少於 0.1% 的資料列晚了 12 天以上才出現）。請在該月已結束、帳單定案後再送。
+- **重送某個月。** 要重送前請先告知 LumiTure。同一批檔案原樣重送不會有問題；會出錯的是檔名不同或檔案變少的重送：前一次留下的檔案會和新檔案一起被匯入，費用重複計算，而且不會出現任何錯誤。
 - **在哪裡執行。** 腳本需要 `bash` 與 `curl`。Windows 使用者請用 AWS CloudShell、Azure Cloud Shell 或 Google Cloud Shell。
 
 ## 取得上傳腳本
@@ -50,10 +53,20 @@ curl -fsSLO https://raw.githubusercontent.com/CloudMile-Product/lumiture-cloud-o
 
 ## 如何傳送
 
-細節由 LumiTure 私下提供；本 repo 不公開任何 LumiTure 儲存位置。
+細節由 LumiTure 私下提供；本 repo 不公開任何 LumiTure 儲存位置。傳送方式有兩種，適合哪一種取決於一個月有多少個檔：
 
-1. **上傳網址（最快）**：LumiTure 提供已簽名、只允許**上傳**且**會過期**的網址。執行 `./upload.sh <檔案>`，在提示時貼上網址：腳本不接受把網址當作參數，所以網址不會留在 shell 歷史紀錄與 process 列表中。若要寫成腳本，可用管線傳入：`printf '%s' "$URL" | ./upload.sh <檔案>`。網址在過期前等同密碼，請妥善保管。能否重複使用、能否覆寫既有檔案，取決於雲端與簽名方式：S3 預先簽名的 PUT 網址與具寫入權限的 Azure SAS 網址可以；只有 `roles/storage.objectCreator` 的 GCS 簽名網址不行。若網址簽名時包含 header（例如 `Content-Type`），需把相同的 header 當作額外參數傳給 `upload.sh`。一次上傳就是一個 HTTP PUT，請先告知 LumiTure 檔案大小；非常大的檔案可能需要其他方式。
-2. **貴司自建 Service Account 或身分（適合定期傳送）**：貴司在自己的雲端新建身分並提供其位址，LumiTure 可授權它上傳到 LumiTure 的位置。GCP 最單純；AWS、Azure 需要跨雲身分，較複雜，請洽 LumiTure。
+| 雲 | 一個月的檔案數 | 建議方式 |
+|---|---|---|
+| AWS | 每份匯出數個 | 兩種皆可 |
+| Azure | 每份匯出數個分割檔 | 上傳網址：每檔一個，或整個執行資料夾一個 |
+| GCP | 數十個（見 [`gcp.md`](gcp.md#how-many-files-you-get)） | 直接複製 |
+
+1. **上傳網址**：LumiTure 提供已簽名、只允許**上傳**且**會過期**的網址。執行 `./upload.sh <檔案>`，在提示時貼上網址：腳本不接受把網址當作參數，所以網址不會留在 shell 歷史紀錄與 process 列表中。若要寫成腳本，可用管線傳入：`printf '%s' "$URL" | ./upload.sh <檔案>`。網址在過期前等同密碼，請妥善保管。
+   - **重複使用與覆寫。** 網址不是一次性的：在過期前可以再次使用。第二次上傳會不會覆寫第一次，取決於雲端與簽名方式：S3 預先簽名的 PUT 網址與具寫入權限的 Azure SAS 網址會覆寫；只有建立權限的 Azure SAS 網址，以及只有 `roles/storage.objectCreator` 的 GCS 簽名網址，會拒絕第二次上傳。
+   - **Header。** 若網址簽名時包含 header（例如 `Content-Type`，或檔案的雜湊值），需把相同的 header 當作額外參數傳給 `upload.sh`。
+   - **大小。** 一次上傳就是一個 HTTP PUT，請先告知 LumiTure 檔案大小；非常大的檔案可能需要其他方式。
+   - **一個網址送整個資料夾（Azure）。** LumiTure 可以為一個執行資料夾核發一個網址，不必每個分割檔一個：見 [`azure.md`](azure.md#send-a-whole-run-with-one-url)。
+2. **以貴司自己的身分直接複製（檔案多，或定期傳送時）**：貴司指定自己雲端裡的一個身分（service account、IAM role），LumiTure 讓它可以**寫入**同一個雲裡的 LumiTure 位置；它讀不到、也列不出那裡的內容。之後用一個指令把匯出資料夾從貴司的 bucket 複製到該位置，不需要下載。GCP 與 AWS 已實測，指令與限制見 [`gcp.md`](gcp.md#send) 與 [`aws.md`](aws.md#send-by-direct-copy)。Azure 要授權給另一個 tenant 的身分較複雜，尚未實測，請改用上面的資料夾網址。
 
 ## 檔案
 
