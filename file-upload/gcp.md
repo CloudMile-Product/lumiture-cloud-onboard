@@ -31,11 +31,20 @@ The `billing-` and `pricing-` file prefixes keep the two datasets apart: each fi
 
 ### How many files you get
 
-BigQuery may write an export as many files, and each file is a separate upload. `ORDER BY` usually reduces the count (in one small test, a month of billing came out as hundreds of files without it and as a single file with it) but Google documents an ordered export across multiple files and promises no count. Check the count before asking for URLs. For a very large billing table the sort can fail with a "Resources exceeded" error: then export one day or one week at a time, or drop the `ORDER BY` and accept more files.
+BigQuery decides how many files an export is written as; you cannot set the number. It grows with the amount of data, and `ORDER BY` reduces it a lot without bringing it down to one. In a test:
+
+| Export | With `ORDER BY` | Without |
+|---|---|---|
+| Billing, one day (0.2 GB) | 3 files | 38 files |
+| Billing, one month (7.5 GB) | 40 files | 1,076 files |
+| Pricing, one day (0.1 GB) | 1 file | 4 files |
+| Pricing, one month (2.4 GB) | 19 files | 117 files |
+
+So expect dozens of files for a month even with `ORDER BY`, and no fewer in total if you export day by day. That is too many to handle one upload URL at a time: [send the folder by direct copy](#send). For a very large billing table the sort can fail with a "Resources exceeded" error: then export one day or one week at a time, or drop the `ORDER BY` and accept more files.
 
 ### The pricing export is large
 
-The pricing table is day-partitioned and holds a price-list snapshot per day, so it can reach many GB. Check its size: `bq show --format=prettyjson PROJECT:DATASET.cloud_pricing_export` (`numBytes`). Ask LumiTure how many days of pricing to send, then filter by partition:
+The pricing table is day-partitioned and holds a price-list snapshot per day, so it can reach many GB. Check its size: `bq show --format=prettyjson PROJECT:DATASET.cloud_pricing_export` (`numBytes`). Send pricing for the **same dates as billing**: LumiTure matches each day's usage to that day's price list (in a test, sending the same month of both gave every row its list unit price and service category). Filter by partition:
 
 - If `timePartitioning` in that output has **no `field`**, the table is ingestion-time partitioned: filter on `_PARTITIONTIME`. A filter on `export_time` then scans the whole table.
 - If it has a `field`, filter on that column instead.
@@ -47,10 +56,28 @@ EXPORT DATA OPTIONS (
 ) AS
 SELECT * FROM `PROJECT.DATASET.cloud_pricing_export`
 WHERE _PARTITIONTIME >= TIMESTAMP('YYYY-MM-DD')   -- first day to send
-  AND _PARTITIONTIME <  TIMESTAMP('YYYY-MM-DD');  -- first day NOT to send
+  AND _PARTITIONTIME <  TIMESTAMP('YYYY-MM-DD')   -- first day NOT to send
+ORDER BY export_time;                             -- fewer files, see above
 ```
 
-## Download and send
+## Send
+
+### By direct copy (recommended)
+
+Copy the whole `RUN_DATE` folder from your bucket to the LumiTure bucket, instead of handling dozens of files one by one. Tell LumiTure the email of the identity that will run the copy (a service account, for example). LumiTure lets it create objects at a destination and gives you that destination.
+
+```bash
+gsutil -m cp -r gs://YOUR_BUCKET/lumiture/RUN_DATE gs://<destination from LumiTure>/
+```
+
+The copy happens inside Cloud Storage, so nothing is downloaded: in a test, 41 files totalling 7.6 GB took 4 seconds. To run it as a service account from your own login, put `-i SERVICE_ACCOUNT_EMAIL` right after `gsutil` (you need the Service Account Token Creator role on that account).
+
+- **Use `gsutil cp`, not `gcloud storage cp`.** The identity may create objects but not read them, and `gcloud storage cp` reads the destination first: it stops with a `storage.objects.get` permission error.
+- **A folder can be sent once.** The identity cannot overwrite, so sending the same file names again fails with a `storage.objects.delete` permission error. To resend, export into a new `RUN_DATE` folder and send that one.
+
+This was tested with the identity and the destination in one project, so a grant across organizations has not been exercised.
+
+### One file at a time
 
 Download into a **fresh local folder** (`gcloud storage cp -r gs://YOUR_BUCKET/lumiture/RUN_DATE ./RUN_DATE`), then send each `billing-*.avro` and `pricing-*.avro` file with [`upload.sh`](upload.sh), each to its own URL.
 
