@@ -19,11 +19,9 @@
 
 | 雲 | 匯出內容 | 格式 | 指南 |
 |---|---|---|---|
-| AWS | **CUR 2.0** 與 **FOCUS 1.0** 兩份匯出（Data Exports） | Parquet | [`aws.md`](aws.md) |
-| Azure | **Cost and usage details (actual)** 與 **FOCUS** 兩份成本匯出（Cost Management）；actual 目前讀得到 MCA 帳戶與 CSP 訂閱，見 [`azure.md`](azure.md) | CSV（未壓縮）；FOCUS 版本 1.0 | [`azure.md`](azure.md) |
+| AWS | **CUR 2.0** 與 **FOCUS 1.0** 兩份匯出（Data Exports） | Parquet 或 CSV（gzip） | [`aws.md`](aws.md) |
+| Azure | **Cost and usage details (actual)** 與 **FOCUS** 兩份成本匯出（Cost Management）；actual 目前讀得到 MCA 帳戶與 CSP 訂閱，見 [`azure.md`](azure.md) | CSV（可 gzip） | [`azure.md`](azure.md) |
 | GCP | **Detailed usage cost** 與 **Pricing** 兩份 BigQuery 匯出（不是 FOCUS 檔） | Avro | [`gcp.md`](gcp.md) |
-
-上表是完整實測過的格式。要送其他格式（GZIP CSV、較新的 FOCUS 版本）之前，請先詢問 LumiTure。
 
 GCP 請送這兩份 BigQuery 匯出，而不是 FOCUS 檔。用 Avro 而非 CSV，是為了保留 `labels`、`credits`、`project` 等巢狀欄位。資源使用率（rightsizing）資料**不在**這條路徑內；上表的 detailed usage cost 屬於帳單資料，**包含在內**。只看最近幾天的功能（異常偵測、LumiTag），對月結後才上傳的月份幾乎沒有資料可顯示。
 
@@ -63,7 +61,7 @@ curl -fsSLO https://raw.githubusercontent.com/CloudMile-Product/lumiture-cloud-o
 
 1. **上傳網址**：LumiTure 提供已簽名、只允許**上傳**且**會過期**的網址。執行 `./upload.sh <檔案>`，在提示時貼上網址：腳本不接受把網址當作參數，所以網址不會留在 shell 歷史紀錄與 process 列表中。若要寫成腳本，可用管線傳入：`printf '%s' "$URL" | ./upload.sh <檔案>`。網址在過期前等同密碼，請妥善保管。
    - **重複使用與覆寫。** 網址不是一次性的：在過期前可以再次使用。第二次上傳會不會覆寫第一次，取決於雲端與簽名方式：S3 預先簽名的 PUT 網址與具寫入權限的 Azure SAS 網址會覆寫；只有建立權限的 Azure SAS 網址，以及只有 `roles/storage.objectCreator` 的 GCS 簽名網址，會拒絕第二次上傳。
-   - **Header。** 若網址簽名時包含 header（例如 `Content-Type`，或檔案的雜湊值），需把相同的 header 當作額外參數傳給 `upload.sh`。
+   - **Header。** 若網址簽名時包含 header（例如 `Content-Type`），需把相同的 header 當作額外參數傳給 `upload.sh`。
    - **大小。** 一次上傳就是一個 HTTP PUT，請先告知 LumiTure 檔案大小；非常大的檔案可能需要其他方式。
    - **一個網址送整個資料夾（Azure）。** LumiTure 可以為一個執行資料夾核發一個網址，不必每個分割檔一個：見 [`azure.md`](azure.md#send-a-whole-run-with-one-url)。
 2. **以貴司自己的身分直接複製（檔案多，或定期傳送時）**：貴司指定自己雲端裡的一個身分（service account、IAM role），LumiTure 讓它可以**寫入**同一個雲裡的 LumiTure 位置；它讀不到、也列不出那裡的內容。之後用一個指令把匯出資料夾從貴司的 bucket 複製到該位置，不需要下載。GCP 與 AWS 已實測，指令與限制見 [`gcp.md`](gcp.md#send) 與 [`aws.md`](aws.md#send-by-direct-copy)。Azure 要授權給另一個 tenant 的身分較複雜，尚未實測，請改用上面的資料夾網址。

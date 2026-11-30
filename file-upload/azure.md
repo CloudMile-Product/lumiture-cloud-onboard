@@ -15,7 +15,7 @@ Run on the **subscription**, or on a billing scope that covers all the subscript
 ## Steps
 
 1. Open **Cost Management → Exports → Create**.
-2. Type **Cost and usage details (actual)** for the first export and **Cost and usage details (FOCUS)** for the second; format **CSV**, uncompressed (send CSV, not Parquet), daily export. For the FOCUS export choose FOCUS version **1.0**. Uncompressed CSV and FOCUS 1.0 are what LumiTure's own onboarding creates and what has been tested end to end; ask LumiTure before sending gzip or a later FOCUS version. Give the two exports different names so their folders do not mix.
+2. Type **Cost and usage details (actual)** for the first export and **Cost and usage details (FOCUS)** for the second; format **CSV** (gzip optional; send CSV, not Parquet), daily export. For the FOCUS export choose FOCUS version **1.0**, the version LumiTure's own onboarding creates and the one that has been tested; stay on it unless LumiTure tells you it accepts a later one. Give the two exports different names so their folders do not mix.
 3. Choose the destination storage account and container.
 4. Run the export. Each run is written to `<directory>/<export name>/<YYYYMMDD-YYYYMMDD>/<run time>/<run ID>/` (the run time looks like `202611270909`) as one or more partitions (for example `part_0_0001.csv`, `part_0_0002.csv`) plus a `manifest.json` that lists them. The data is only complete with **every partition** of **one** run: a missing partition loses rows, and a partition left over from another run adds rows, neither with an error. Download everything from one completed run, and send all the partitions and the manifest with [`upload.sh`](upload.sh), or [the whole run with one URL](#send-a-whole-run-with-one-url).
 
