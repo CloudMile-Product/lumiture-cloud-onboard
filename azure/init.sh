@@ -166,6 +166,10 @@ for _subscription in ${SUBSCRIPTION_IDS[@]+"${SUBSCRIPTION_IDS[@]}"}; do
   [[ "${_subscription}" =~ ^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$ ]] \
     || die "Subscription ID '${_subscription}' is not a GUID — pass IDs, not names."
 done
+# Storage account names and per-sub role suffixes must be lowercase.
+for _i in ${SUBSCRIPTION_IDS[@]+"${!SUBSCRIPTION_IDS[@]}"}; do
+  SUBSCRIPTION_IDS[_i]=$(printf '%s' "${SUBSCRIPTION_IDS[_i]}" | tr '[:upper:]' '[:lower:]')
+done
 # Storage account names are globally unique, so one explicit name cannot serve several subscriptions.
 [[ -z "${STORAGE_ACCOUNT_REQUESTED}" || "${#SUBSCRIPTION_IDS[@]}" -le 1 ]] \
   || die "--storage-account names one account, so it cannot be used with several subscriptions — omit it to get one default account per subscription"
@@ -399,6 +403,15 @@ create_export() {
   log "Phase 2.5 — Creating ${export_type} export '${name}' → ${STORAGE_ACCOUNT}/${CONTAINER}/cost/${name} (daily ${from_date}…${to_date})…"
   local url body
   url="https://management.azure.com/subscriptions/${SUBSCRIPTION_ID}/providers/Microsoft.CostManagement/exports/${name}?api-version=${api_version}"
+  if [[ "${DRY_RUN}" -eq 0 ]]; then
+    local current_dest
+    current_dest=$(az rest --method GET --url "${url}" --query "properties.deliveryInfo.destination.resourceId" -o tsv 2>/dev/null || true)
+    if [[ -n "${current_dest}" ]] \
+      && [[ "$(tr '[:upper:]' '[:lower:]' <<<"${current_dest}")" != "$(tr '[:upper:]' '[:lower:]' <<<"${STORAGE_ACCOUNT_ID}")" ]]; then
+      fail "Export '${name}' already delivers to ${current_dest##*/} — not repointing it to ${STORAGE_ACCOUNT}. Re-run this subscription alone with --storage-account ${current_dest##*/} --storage-rg <its resource group>."
+      return 0
+    fi
+  fi
   body="{\"properties\":{\"schedule\":{\"status\":\"Active\",\"recurrence\":\"Daily\",\"recurrencePeriod\":{\"from\":\"${from_date}\",\"to\":\"${to_date}\"}},\"format\":\"Csv\",\"deliveryInfo\":{\"destination\":{\"resourceId\":\"${STORAGE_ACCOUNT_ID}\",\"container\":\"${CONTAINER}\",\"rootFolderPath\":\"cost\"}},\"definition\":{\"type\":\"${export_type}\",\"timeframe\":\"MonthToDate\",\"dataSet\":{${dataset}}}}}"
   if run az rest --method PUT --url "${url}" --headers "Content-Type=application/json" --body "${body}" -o none; then
     ok "Export '${name}' created (first Azure run lands in ~24h)"
@@ -870,6 +883,11 @@ verify_summary_grants() {
 write_subscription_summary() {
   set +e
   [[ -n "${SUMMARY_FILE:-}" ]] || return 0
+  if [[ "${DISCOVER_ONLY}" -eq 1 ]]; then
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${SUBSCRIPTION_ID:-unknown}" '-' '-' '-' 'not checked (--discover-only)' '-' \
+      "discover-only / ${SUB_STATUS}" >>"${SUMMARY_FILE}"
+    return 0
+  fi
   collect_subscription_summary
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "${SUBSCRIPTION_ID:-unknown}" "${SUMMARY_STORAGE}" "${SUMMARY_ACTUAL}" \
