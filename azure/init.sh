@@ -125,6 +125,7 @@ while [[ $# -gt 0 ]]; do
       require_value "$@"
       IFS=',' read -r -a _subscriptions_csv <<<"$2"
       for _subscription in "${_subscriptions_csv[@]}"; do
+        _subscription="${_subscription//[[:space:]]/}"
         [[ -n "${_subscription}" ]] || die "--subscription-ids cannot contain an empty subscription ID"
         SUBSCRIPTION_IDS+=("${_subscription}")
       done
@@ -237,7 +238,7 @@ verify_sp_consented() {
     warn "This one step is browser-only (Microsoft admin consent) and cannot be scripted:"
     warn "  1. Open the LumiTure wizard: ${LUMITURE_WIZARD_URL}"
     warn "     (or click 'Connect Azure' in the LumiTure app)"
-    warn "  2. Enter this subscription (${SUBSCRIPTION_ID}); you'll be redirected to Microsoft."
+    warn "  2. Enter one of these subscriptions (${SUBSCRIPTION_IDS[*]:-your subscription}); you'll be redirected to Microsoft."
     warn "  3. Sign in as a tenant admin and Accept the consent prompt."
     warn "  4. Re-run this script — the SP will then be assignable."
     die "Admin consent required before grants can be applied"
@@ -498,8 +499,7 @@ grant_usage_role() {
       return 1
     }
     if ! run az role definition update --role-definition "${merged}" -o none; then
-      fail "Usage role '${role_name}' update failed."
-      return 1
+      warn "Usage role '${role_name}' update failed (it is still assignable here) — continuing to the assignment."
     fi
   else
     local create_out create_rc=0
@@ -562,6 +562,7 @@ resolve_event_trigger_url() {
 setup_event_subscription() {
   local url
   url=$(resolve_event_trigger_url)
+  EVENT_TRIGGER_URL="${url}"
   if [[ -z "${url}" ]]; then
     warn "Phase 2.7 — no event-trigger URL (pass --event-trigger-url, or --lumiture-api + --lumiture-jwt to fetch it)."
     warn "  Skipping the Event Grid subscription — billing DATA will NOT flow until it's created."
@@ -663,7 +664,7 @@ verify_onboarding() {
     2>/dev/null || echo '{"value":[]}')
 
   # Required export names → check one exists AND lands on OUR storage account.
-  local required=("daily-actual-cost")
+  local required=("${EXPORT_NAME}")
   [[ "${WITH_FOCUS}" -eq 1 ]] && required+=("daily-focus-cost")
   local name
   for name in "${required[@]}"; do
@@ -702,12 +703,16 @@ verify_onboarding() {
       fail "Cannot verify Event Grid subscription '${EVENT_SUB_NAME}' because the storage account ID is unavailable."
       return 0
     fi
-    local eg_dest
+    local eg_dest eg_state
     eg_dest=$(az eventgrid event-subscription list --source-resource-id "${STORAGE_ACCOUNT_ID}" \
       --query "[?name=='${EVENT_SUB_NAME}'].destination.endpointBaseUrl | [0]" -o tsv 2>/dev/null || true)
+    eg_state=$(az eventgrid event-subscription list --source-resource-id "${STORAGE_ACCOUNT_ID}" \
+      --query "[?name=='${EVENT_SUB_NAME}'].provisioningState | [0]" -o tsv 2>/dev/null || true)
     if [[ -z "${eg_dest}" ]]; then
       fail "Event Grid subscription '${EVENT_SUB_NAME}' is missing — blobs will never reach LumiTure."
-    elif [[ -n "${EVENT_TRIGGER_URL}" && "${eg_dest}" != "${EVENT_TRIGGER_URL}" ]]; then
+    elif [[ "${eg_state}" != "Succeeded" ]]; then
+      fail "Event Grid subscription '${EVENT_SUB_NAME}' is in state '${eg_state:-unknown}', not Succeeded — the webhook handshake did not complete."
+    elif [[ -n "${EVENT_TRIGGER_URL}" && "${eg_dest%%\?*}" != "${EVENT_TRIGGER_URL%%\?*}" ]]; then
       fail "Event Grid subscription points at ${eg_dest} but the expected trigger is ${EVENT_TRIGGER_URL} — data would flow to the wrong environment (this is SILENT in Azure)."
     else
       ok "  ✓ Event Grid subscription targets the expected trigger URL"
@@ -846,8 +851,9 @@ print_summary_table() {
 # -----------------------------------------------------------------------------
 
 run_subscription() {
-  prepare_subscription "$1"
+  SUBSCRIPTION_ID="$1"
   trap write_subscription_summary EXIT
+  prepare_subscription "$1"
 
   if [[ "${DISCOVER_ONLY}" -eq 1 ]]; then
     verify_sp_consented

@@ -99,9 +99,13 @@ is_standard_nonprivileged_delegation_condition() {
   )
   # Require the portal's action/role-definition restriction and GuidNotEquals;
   # merely containing the same IDs is not enough to prove the condition is safe.
-  grep -Fi 'Microsoft.Authorization/roleAssignments/write' <<<"${condition}" >/dev/null || return 1
-  grep -Fi 'RoleDefinitionId' <<<"${condition}" >/dev/null || return 1
-  grep -Fi 'GuidNotEquals' <<<"${condition}" >/dev/null || return 1
+  local flat
+  flat=$(tr -d '[:space:]' <<<"${condition}")
+  # The write clause must be the portal's negated-action OR all-values-not-equal shape.
+  grep -Fi "!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})" <<<"${flat}" >/dev/null || return 1
+  grep -Fi 'ForAnyOfAllValues:GuidNotEquals' <<<"${flat}" >/dev/null || return 1
+  # Anything that narrows principals or allows only listed roles is not the safe template.
+  grep -Ei 'ForAnyOfAnyValues|GuidEquals|Principal|StringEquals|StringNotEquals|StringLike' <<<"${flat}" >/dev/null && return 1
   found_ids=$(grep -Eo '[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}' <<<"${condition}" \
     | tr '[:upper:]' '[:lower:]' | sort -u) || return 1
   [[ $(wc -l <<<"${found_ids}") -eq 3 ]] || return 1
