@@ -40,10 +40,19 @@ LumiTure 透過**多租戶服務主體（SP）**讀取資料，該 SP 必須先�
 
    其餘參數於正式環境**皆有預設值，無需指定**：訂用帳戶＝目前 `az` 作用中訂用帳戶、租戶＝該登入之租戶、匯出儲存體＝依訂用帳戶自動命名（`ltexp…`）、資源群組＝`lumiture-billing-rg`、LumiTure SP／API＝正式環境預設、用量角色＋FOCUS 匯出＝預設開啟。
 
-   > **多個訂用帳戶**：`./init.sh` 直接採用目前**作用中**的訂用帳戶；請以 `--subscription-id <GUID>` 明確指定：
+   > **同一租戶有多個訂用帳戶**：可在一次執行中依序完成。重複帶入 `--subscription-id`，或使用逗號分隔的 `--subscription-ids`：
    > ```bash
-   > ./init.sh --subscription-id <GUID> --event-trigger-url <由 LumiTure 提供的事件觸發 URL>
+   > ./init.sh \
+   >   --subscription-ids 11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222 \
+   >   --event-trigger-url <由 LumiTure 提供的事件觸發 URL>
+   >
+   > # 等效寫法：
+   > ./init.sh \
+   >   --subscription-id 11111111-1111-1111-1111-111111111111 \
+   >   --subscription-id 22222222-2222-2222-2222-222222222222 \
+   >   --event-trigger-url <由 LumiTure 提供的事件觸發 URL>
    > ```
+   > 腳本會逐一處理各訂用帳戶，結束時還原您原本作用中的 Azure CLI 訂用帳戶，並輸出每個訂用帳戶的回讀摘要表。單一訂用帳戶失敗不會中斷其餘處理，但整體會以非零狀態結束。一次介接多個訂用帳戶時，請不要傳入 `--storage-account`，讓腳本為各訂用帳戶自動推導不同的儲存體帳戶名稱。
 
 4. **完成介接**：將腳本輸出的表單值填回 LumiTure 精靈（<https://app.lumiture.ai/authorization/billing-integration/azure>）完成註冊。
 
@@ -106,10 +115,10 @@ echo "7a92936ac16cbb53fa881e80205e2ff7fc94523423fa3f462f3711ee607e7c8d  prefligh
 1. 確保 Cost Management 匯出所需的**儲存體帳戶 + 容器**存在，並設定生命週期規則，**自動刪除逾 180 天的匯出檔**（`--export-retention-days <n>` 調整、`--no-retention` 略過）——每日匯出不會去重，此規則使儲存成本維持平穩。
 2. 授予 `Cost Management Reader`（訂用帳戶）與 `Storage Blob Data Reader`（儲存體帳戶）。
 3. 建立每日 `ActualCost` 匯出，**並**（預設）建立 FOCUS 格式匯出（`--no-focus` 略過）。若建立後的匯出帶有自身的受控識別，則一併授予其儲存體寫入權限——見[匯出的受控識別](#匯出的受控識別)。
-4. **（預設）** 建立並指派**用量自訂角色** `LumiTure FinOps Reader`（VM 清單 + `Microsoft.Insights/Metrics/Read`）以取得 Rightsizing／用量資料；`Cost Management Reader` 不含 Monitor 指標。LumiTure 以列出 VM 驗證此授權。傳入 `--no-usage` 可改為最小的僅帳單授權。
+4. **（預設）** 建立並指派**用量自訂角色** `LumiTure FinOps Reader`（VM 清單 + `Microsoft.Insights/Metrics/Read`）以取得 Rightsizing／用量資料；`Cost Management Reader` 不含 Monitor 指標。LumiTure 以列出 VM 驗證此授權。若該租戶範圍的角色名稱已被其他訂用帳戶使用，腳本會改用穩定的每訂用帳戶角色名稱，授予相同的唯讀動作。傳入 `--no-usage` 可改為最小的僅帳單授權。
 5. 建立 **Event Grid 訂閱**（`BlobCreated` → LumiTure webhook，即資料路徑）——**僅在帶入 `--event-trigger-url` 時執行**；未帶入時顯示警告並略過，且下述 Phase 4 檢查會**使整個執行失敗**。
 6. **Phase 4 結構自檢**：回讀實際狀態，確認兩個匯出皆存在且指向本次推導出的儲存體、每個匯出受控識別皆具寫入權、Event Grid 訂閱指向所帶入的觸發 URL。見[失敗即中止](#失敗即中止)。
-7. 輸出需填回 LumiTure 精靈的表單值。
+7. 輸出需填回 LumiTure 精靈的表單值，以及每個訂用帳戶的執行結束回讀摘要表。
 
 客戶本機零安裝；身分驗證全程留在客戶 Azure 帳號內；LumiTure 永不接觸客戶憑證。
 
