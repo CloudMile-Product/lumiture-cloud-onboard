@@ -79,13 +79,15 @@ Instead of downloading the files and asking for one upload URL each, an identity
 aws s3 cp s3://YOUR_BUCKET/<prefix>/<export name>/data/ s3://<destination from LumiTure>/ --recursive --copy-props none
 ```
 
-Run it once per export. The `billing_period=YYYY-MM/` (CUR 2.0: `BILLING_PERIOD=YYYY-MM/`) folders are kept, which is the layout LumiTure reads. To send one month only, copy `…/data/billing_period=YYYY-MM/` to `<destination>/billing_period=YYYY-MM/`.
+Run it once per export. The `billing_period=YYYY-MM/` (CUR 2.0: `BILLING_PERIOD=YYYY-MM/`) folders are kept, which is the layout LumiTure reads. To send one month only, copy `…/data/billing_period=YYYY-MM/` to `<destination>/billing_period=YYYY-MM/` (CUR 2.0: `…/data/BILLING_PERIOD=YYYY-MM/` to `<destination>/BILLING_PERIOD=YYYY-MM/`).
 
 - **Keep `--copy-props none`.** Without it the CLI also reads the tags of the source objects and stops with `AccessDenied` on `GetObjectTagging`, unless the identity has `s3:GetObjectTagging` on your bucket.
 - **Do not use `aws s3 sync`.** It lists the destination, which the identity is not allowed to do.
 - **Sending again overwrites.** Copying the same file names again replaces the earlier copy. The identity cannot read, list or delete anything at the destination.
 
 In a test, a role limited in this way copied one month of both exports, and the files loaded with the same row counts as the same files sent through upload URLs. The role and the destination were in one account, so the cross-account side of the grant has not been exercised.
+
+If your export bucket encrypts with a customer managed KMS key, the copying identity also needs `kms:Decrypt` on that key. The LumiTure destination is set up so that LumiTure owns every copied object and needs no ACL from you; if it is encrypted with KMS, LumiTure uses a key whose policy allows your identity.
 
 ## Past months
 
@@ -105,6 +107,6 @@ The person running the CLI route needs these actions (shown on `Resource: "*"` f
 | `cur:PutReportDefinition` | creating a CUR 2.0 export ([AWS](https://docs.aws.amazon.com/cur/latest/userguide/bcm-data-exports-access.html)) or a FOCUS export: `CreateExport` fails with `AccessDeniedException ... cur:putReportDefinition` without it |
 | `bcm-data-exports:ListExports`, `bcm-data-exports:GetExport` | checking existing exports, quota and status |
 | `s3:CreateBucket`, `s3:PutBucketPolicy`, `s3:PutBucketPublicAccessBlock` | only if you create and configure the destination bucket yourself |
-| `s3:ListBucket`, `s3:GetObject` | only to download the delivered files |
+| `s3:ListBucket`, `s3:GetObject` | only to download the delivered files, or to [send them by direct copy](#send-by-direct-copy) |
 
 The console route may need more (table and bucket discovery, billing console access). If you hit an access error, ask your administrator.

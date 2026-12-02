@@ -23,7 +23,7 @@ Use it for a **one-time import** of past months, or, if you can keep sending fil
 | Azure | **Cost and usage details (actual)** and **FOCUS** cost exports (Cost Management); actual cost is read from MCA billing accounts and CSP subscriptions today, see [`azure.md`](azure.md) | CSV (gzip optional) | [`azure.md`](azure.md) |
 | GCP | **Detailed usage cost** and **Pricing** BigQuery exports (not a FOCUS file) | Avro | [`gcp.md`](gcp.md) |
 
-For GCP send the two BigQuery exports, not a FOCUS file. Avro (not CSV) keeps nested columns such as `labels`, `credits` and `project`. Resource utilization (rightsizing) data is **not** part of this path; the detailed usage cost export above is billing data and is included. Features that look only at the most recent days (anomaly detection, LumiTag) have little or nothing to show for a month that is uploaded after it has closed.
+For GCP send the two BigQuery exports, not a FOCUS file. Avro (not CSV) keeps nested columns such as `labels`, `credits` and `project`. Resource utilization (rightsizing) data is **not** part of this path; the detailed usage cost export above is billing data and is included. Anomaly detection looks only at the most recent days, so a month uploaded after it has closed raises no alerts. LumiTag still groups an uploaded month in the cost views, but its value suggestions and preview cover only the last 30 days, so for a closed month you type the values yourself and the preview is empty.
 
 ## Before you start
 
@@ -71,6 +71,6 @@ LumiTure gives you the details privately; nothing about LumiTure's storage is pu
 | File | Purpose |
 |---|---|
 | [`aws.md`](aws.md), [`azure.md`](azure.md), [`gcp.md`](gcp.md) | How to produce the files |
-| [`aws-export.example.json`](aws-export.example.json) | A complete AWS Data Exports request to copy (FOCUS 1.0) |
-| [`aws-cur2-export.example.json`](aws-cur2-export.example.json) | The same for CUR 2.0 |
+| [`aws-export.example.json`](aws-export.example.json) | A complete AWS Data Exports request to copy: FOCUS 1.0 (replace `YOUR_BUCKET` first) |
+| [`aws-cur2-export.example.json`](aws-cur2-export.example.json) | The same for CUR 2.0 (replace `YOUR_BUCKET` first) |
 | [`upload.sh`](upload.sh) | Uploads one file to a signed URL. Embeds no credentials; the URL is the credential |
