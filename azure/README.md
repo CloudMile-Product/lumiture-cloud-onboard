@@ -34,10 +34,19 @@ Because Azure Cloud Shell has no "open this git repo + tutorial" badge like Goog
 
 Every other argument defaults correctly for production: **subscription** = your active `az` subscription, **tenant** = that login's tenant, **storage account** = auto-derived (`ltexp…`), **resource group** = `lumiture-billing-rg`, **LumiTure SP / API** = prod, **usage role + FOCUS export** = on.
 
-> **Multiple subscriptions?** `init.sh` silently uses whichever is *active*. Name the one you mean:
+> **Multiple subscriptions in one tenant?** Onboard them in one sequential run. Pass `--subscription-id` repeatedly, or use one comma-separated `--subscription-ids` list:
 > ```bash
-> ./init.sh --subscription-id <GUID> --event-trigger-url <URL>
+> ./init.sh \
+>   --subscription-ids 11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222 \
+>   --event-trigger-url <URL>
+>
+> # Equivalent:
+> ./init.sh \
+>   --subscription-id 11111111-1111-1111-1111-111111111111 \
+>   --subscription-id 22222222-2222-2222-2222-222222222222 \
+>   --event-trigger-url <URL>
 > ```
+> The script processes subscriptions one at a time, restores your previously active Azure CLI subscription when finished, and ends with a read-back table for every subscription. A failure in one subscription does not stop the rest, but makes the overall exit code non-zero. When onboarding multiple subscriptions, omit `--storage-account` to use the automatically derived, distinct storage account for each subscription.
 
 4. Enter the printed form values into the [LumiTure wizard](https://app.lumiture.ai/authorization/billing-integration/azure) to finish.
 
@@ -76,10 +85,10 @@ Good to know before running it:
 1. Ensures a storage account + container exist for the Cost Management export, and sets a lifecycle rule that auto-deletes export blobs older than **180 days** (`--export-retention-days <n>` to tune, `--no-retention` to skip) — the daily exports never de-duplicate, so this keeps storage cost flat
 2. Grants `Cost Management Reader` (subscription) and `Storage Blob Data Reader` (storage account) to LumiTure's SP
 3. Creates a daily `ActualCost` export **and** (default) a FOCUS-format export — `--no-focus` to skip. If the export comes back carrying its own managed identity, grants that identity write access on the storage account — see [Export managed identity](#export-managed-identity)
-4. **(default)** Creates + assigns the **usage custom role** — `LumiTure FinOps Reader` (VM inventory + `Microsoft.Insights/Metrics/Read`) — for rightsizing/usage data. Cost Management Reader doesn't cover Monitor metrics. LumiTure validates this grant by listing VMs. Pass `--no-usage` for a minimal billing-only grant.
+4. **(default)** Creates + assigns the **usage custom role** — `LumiTure FinOps Reader` (VM inventory + `Microsoft.Insights/Metrics/Read`) — for rightsizing/usage data. Cost Management Reader doesn't cover Monitor metrics. LumiTure validates this grant by listing VMs. If that tenant-wide role name is already used outside the subscription, the script uses a stable per-subscription role name with the same read actions. Pass `--no-usage` for a minimal billing-only grant.
 5. Creates the **Event Grid subscription** (`BlobCreated` → LumiTure webhook) — the data path — when `--event-trigger-url` is supplied; skipped with a warning if it isn't, and the Phase 4 check below then **fails the run**
 6. **Verifies the result (Phase 4)** by reading the live state back: both exports exist and target the storage account this run derived, every export managed identity has write access, and the Event Grid subscription points at the trigger URL you passed. See [Failures are fatal](#failures-are-fatal)
-7. Prints the form values to enter in the LumiTure wizard
+7. Prints the form values to enter in the LumiTure wizard and an end-of-run per-subscription read-back summary
 
 Zero install on the customer's machine. Auth stays in the customer's Azure identity. LumiTure never sees the customer's credentials.
 
