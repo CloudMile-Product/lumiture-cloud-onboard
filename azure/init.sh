@@ -20,7 +20,8 @@
 #   init.sh [options]
 #
 # Required (or interactive prompt):
-#   --subscription-id   <GUID>          Azure subscription to onboard
+#   --subscription-id   <GUID>          Azure subscription to onboard (repeatable)
+#   --subscription-ids  <GUID,...>      comma-separated Azure subscriptions to onboard
 #   --storage-account   <name>          Storage account for the cost export (created if absent)
 #   --storage-rg        <name>          Resource group holding the storage account (created if absent)
 #
@@ -93,6 +94,7 @@ die()  { err "$*"; exit 1; }
 # -----------------------------------------------------------------------------
 
 SUBSCRIPTION_ID=""
+SUBSCRIPTION_IDS=()
 TENANT_ID=""
 STORAGE_ACCOUNT=""
 STORAGE_RG=""
@@ -112,27 +114,40 @@ DISCOVER_ONLY=0
 SKIP_EXPORT=0
 DRY_RUN=0
 
+require_value() {
+  [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || die "Missing value for $1 — try --help"
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --subscription-id) SUBSCRIPTION_ID="$2"; shift 2 ;;
-    --tenant-id) TENANT_ID="$2"; shift 2 ;;
-    --storage-account) STORAGE_ACCOUNT="$2"; shift 2 ;;
-    --storage-rg) STORAGE_RG="$2"; shift 2 ;;
-    --location) LOCATION="$2"; shift 2 ;;
-    --container) CONTAINER="$2"; shift 2 ;;
-    --export-name) EXPORT_NAME="$2"; shift 2 ;;
-    --export-retention-days) RETENTION_DAYS="$2"; shift 2 ;;
+    --subscription-id) require_value "$@"; SUBSCRIPTION_IDS+=("$2"); shift 2 ;;
+    --subscription-ids)
+      require_value "$@"
+      IFS=',' read -r -a _subscriptions_csv <<<"$2"
+      for _subscription in "${_subscriptions_csv[@]}"; do
+        [[ -n "${_subscription}" ]] || die "--subscription-ids cannot contain an empty subscription ID"
+        SUBSCRIPTION_IDS+=("${_subscription}")
+      done
+      shift 2
+      ;;
+    --tenant-id) require_value "$@"; TENANT_ID="$2"; shift 2 ;;
+    --storage-account) require_value "$@"; STORAGE_ACCOUNT="$2"; shift 2 ;;
+    --storage-rg) require_value "$@"; STORAGE_RG="$2"; shift 2 ;;
+    --location) require_value "$@"; LOCATION="$2"; shift 2 ;;
+    --container) require_value "$@"; CONTAINER="$2"; shift 2 ;;
+    --export-name) require_value "$@"; EXPORT_NAME="$2"; shift 2 ;;
+    --export-retention-days) require_value "$@"; RETENTION_DAYS="$2"; shift 2 ;;
     --no-retention) RETENTION_DAYS=0; shift ;;
     --with-focus) WITH_FOCUS=1; shift ;;
     --no-focus) WITH_FOCUS=0; shift ;;
     --with-usage) WITH_USAGE=1; shift ;;
     --no-usage) WITH_USAGE=0; shift ;;
-    --event-trigger-url) EVENT_TRIGGER_URL="$2"; shift 2 ;;
-    --event-sub-name) EVENT_SUB_NAME="$2"; shift 2 ;;
+    --event-trigger-url) require_value "$@"; EVENT_TRIGGER_URL="$2"; shift 2 ;;
+    --event-sub-name) require_value "$@"; EVENT_SUB_NAME="$2"; shift 2 ;;
     --skip-event-subscription) SKIP_EVENT_SUBSCRIPTION=1; shift ;;
-    --lumiture-app-id) LUMITURE_APP_ID="$2"; shift 2 ;;
-    --lumiture-api) LUMITURE_API="$2"; shift 2 ;;
-    --lumiture-jwt) LUMITURE_JWT="$2"; shift 2 ;;
+    --lumiture-app-id) require_value "$@"; LUMITURE_APP_ID="$2"; shift 2 ;;
+    --lumiture-api) require_value "$@"; LUMITURE_API="$2"; shift 2 ;;
+    --lumiture-jwt) require_value "$@"; LUMITURE_JWT="$2"; shift 2 ;;
     --discover-only) DISCOVER_ONLY=1; shift ;;
     --skip-export) SKIP_EXPORT=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -141,6 +156,14 @@ while [[ $# -gt 0 ]]; do
     *) die "Unknown option: $1 — try --help" ;;
   esac
 done
+
+# Retain explicit storage choices so each subscription can derive its own default
+# instead of inheriting the first subscription's derived storage name.
+STORAGE_ACCOUNT_REQUESTED="${STORAGE_ACCOUNT}"
+STORAGE_RG_REQUESTED="${STORAGE_RG}"
+# Storage account names are globally unique, so one explicit name cannot serve several subscriptions.
+[[ -z "${STORAGE_ACCOUNT_REQUESTED}" || "${#SUBSCRIPTION_IDS[@]}" -le 1 ]] \
+  || die "--storage-account names one account, so it cannot be used with several subscriptions — omit it to get one default account per subscription"
 
 # Defaults target LumiTure production; override with --lumiture-app-id / --lumiture-api if needed.
 [[ -n "${LUMITURE_APP_ID}" ]] || LUMITURE_APP_ID="${LUMITURE_APP_ID_PROD}"
@@ -180,19 +203,24 @@ preflight() {
   ok "Active az account: ${active_user} (tenant ${active_tenant})"
 
   [[ -n "${TENANT_ID}" ]] || TENANT_ID="${active_tenant}"
-  [[ -n "${SUBSCRIPTION_ID}" ]] || SUBSCRIPTION_ID="${active_sub}"
-
-  log "Setting active subscription to ${SUBSCRIPTION_ID}…"
-  run az account set --subscription "${SUBSCRIPTION_ID}"
-  ok "Subscription set: ${SUBSCRIPTION_ID}"
-
-  # Default the export destination from the subscription (POC parity) so bare `./init.sh` works;
-  # pass --storage-account / --storage-rg to override.
-  STORAGE_ACCOUNT="${STORAGE_ACCOUNT:-ltexp$(printf '%s' "${SUBSCRIPTION_ID}" | tr -d '-' | cut -c1-15)}"
-  STORAGE_RG="${STORAGE_RG:-lumiture-billing-rg}"
+  [[ "${#SUBSCRIPTION_IDS[@]}" -gt 0 ]] || SUBSCRIPTION_IDS=("${active_sub}")
 
   [[ "${LUMITURE_APP_ID}" != "REPLACE_WITH_LUMITURE_AZURE_APP_ID" ]] \
     || die "LumiTure App ID is unset — pass --lumiture-app-id <GUID> (shown in the LumiTure Azure wizard) or set LUMITURE_APP_ID_PROD in this script"
+}
+
+prepare_subscription() {
+  SUBSCRIPTION_ID="$1"
+  FAILURES=()
+  STORAGE_ACCOUNT="${STORAGE_ACCOUNT_REQUESTED:-ltexp$(printf '%s' "${SUBSCRIPTION_ID}" | tr -d '-' | cut -c1-15)}"
+  STORAGE_RG="${STORAGE_RG_REQUESTED:-lumiture-billing-rg}"
+  STORAGE_ACCOUNT_ID=""
+
+  # Role-definition discovery in Azure CLI is scoped to the selected subscription.
+  # The rest of the script uses explicit resource IDs/scopes wherever Azure accepts them.
+  log "Selecting subscription ${SUBSCRIPTION_ID}…"
+  run az account set --subscription "${SUBSCRIPTION_ID}"
+  ok "Subscription selected: ${SUBSCRIPTION_ID}"
 }
 
 # -----------------------------------------------------------------------------
@@ -227,28 +255,28 @@ ensure_storage() {
   [[ -n "${STORAGE_RG}" ]] || die "Missing --storage-rg (resource group for the storage account)"
 
   log "Phase 1 — Ensuring resource group ${STORAGE_RG} exists…"
-  if ! az group show -n "${STORAGE_RG}" -o none 2>/dev/null; then
-    run az group create -n "${STORAGE_RG}" -l "${LOCATION}" -o none
+  if ! az group show -n "${STORAGE_RG}" --subscription "${SUBSCRIPTION_ID}" -o none 2>/dev/null; then
+    run az group create -n "${STORAGE_RG}" -l "${LOCATION}" --subscription "${SUBSCRIPTION_ID}" -o none
     ok "Created resource group ${STORAGE_RG} (${LOCATION})"
   else
     ok "Resource group ${STORAGE_RG} exists"
   fi
 
   log "Phase 1 — Ensuring storage account ${STORAGE_ACCOUNT} exists…"
-  if ! az storage account show -n "${STORAGE_ACCOUNT}" -g "${STORAGE_RG}" -o none 2>/dev/null; then
+  if ! az storage account show -n "${STORAGE_ACCOUNT}" -g "${STORAGE_RG}" --subscription "${SUBSCRIPTION_ID}" -o none 2>/dev/null; then
     run az storage account create -n "${STORAGE_ACCOUNT}" -g "${STORAGE_RG}" \
-      -l "${LOCATION}" --sku Standard_LRS --kind StorageV2 --min-tls-version TLS1_2 -o none
+      -l "${LOCATION}" --sku Standard_LRS --kind StorageV2 --min-tls-version TLS1_2 --subscription "${SUBSCRIPTION_ID}" -o none
     ok "Created storage account ${STORAGE_ACCOUNT}"
   else
     ok "Storage account ${STORAGE_ACCOUNT} exists"
   fi
 
-  STORAGE_ACCOUNT_ID=$(az storage account show -n "${STORAGE_ACCOUNT}" -g "${STORAGE_RG}" --query id -o tsv 2>/dev/null || true)
+  STORAGE_ACCOUNT_ID=$(az storage account show -n "${STORAGE_ACCOUNT}" -g "${STORAGE_RG}" --subscription "${SUBSCRIPTION_ID}" --query id -o tsv 2>/dev/null || true)
   [[ -n "${STORAGE_ACCOUNT_ID}" || "${DRY_RUN}" -eq 1 ]] || die "Could not resolve storage account id"
 
   log "Phase 1 — Ensuring container ${CONTAINER} exists…"
   run az storage container create --name "${CONTAINER}" \
-    --account-name "${STORAGE_ACCOUNT}" --auth-mode login -o none
+    --account-name "${STORAGE_ACCOUNT}" --auth-mode login --subscription "${SUBSCRIPTION_ID}" -o none
   ok "Container ${CONTAINER} ready"
 
   # Lifecycle rule: the exports never de-duplicate (each daily run drops a fresh
@@ -259,7 +287,7 @@ ensure_storage() {
     log "Phase 1 — Setting a ${RETENTION_DAYS}-day lifecycle rule on ${CONTAINER}/cost (auto-delete old export blobs)…"
     local policy
     policy="{\"rules\":[{\"enabled\":true,\"name\":\"lumiture-export-retention\",\"type\":\"Lifecycle\",\"definition\":{\"filters\":{\"blobTypes\":[\"blockBlob\"],\"prefixMatch\":[\"${CONTAINER}/cost/\"]},\"actions\":{\"baseBlob\":{\"delete\":{\"daysAfterModificationGreaterThan\":${RETENTION_DAYS}}}}}}]}"
-    if run az storage account management-policy create --account-name "${STORAGE_ACCOUNT}" -g "${STORAGE_RG}" --policy "${policy}" -o none; then
+    if run az storage account management-policy create --account-name "${STORAGE_ACCOUNT}" -g "${STORAGE_RG}" --subscription "${SUBSCRIPTION_ID}" --policy "${policy}" -o none; then
       ok "Lifecycle rule applied (export blobs deleted after ${RETENTION_DAYS} days)"
     else
       warn "Could not set the lifecycle rule — see the az error above (non-fatal; storage still works)."
@@ -271,7 +299,7 @@ ensure_storage() {
   # onboarding. --wait is a fast no-op once the RP is already registered (the common
   # case on re-runs), matching how Phase 2.7 handles the EventGrid provider.
   log "Phase 1 — Registering Microsoft.CostManagementExports provider (waiting for completion, can take ~1-2 min)…"
-  run az provider register --namespace Microsoft.CostManagementExports --wait -o none
+  run az provider register --namespace Microsoft.CostManagementExports --subscription "${SUBSCRIPTION_ID}" --wait -o none
   ok "Provider registered"
 }
 
@@ -396,7 +424,7 @@ grant_export_identity() {
     # already-present grant as success, otherwise record a real failure.
     if az role assignment list --assignee "${mi}" --scope "${STORAGE_ACCOUNT_ID}" \
          --query "[?roleDefinitionName=='${ROLE_BLOB_CONTRIBUTOR}'] | length(@)" -o tsv 2>/dev/null \
-         | grep -q '^[1-9]'; then
+         | grep -E '^[1-9]' >/dev/null; then
       ok "  Export '${name}' managed identity already had write on ${STORAGE_ACCOUNT}"
     else
       fail "Export '${name}' managed identity could NOT be granted '${ROLE_BLOB_CONTRIBUTOR}' on ${STORAGE_ACCOUNT} — FOCUS/this export will produce no data until it is."
@@ -412,48 +440,83 @@ grant_export_identity() {
 # what matters is the action set below covering VM read + Monitor metrics read.
 # -----------------------------------------------------------------------------
 
+# Create one custom role definition. The caller needs Azure's error text to tell a
+# tenant-wide name collision apart from an actual create failure.
+create_usage_role_definition() {
+  local name="$1" description="$2" scope="$3" actions="$4" body
+  body=$(jq -cn --arg n "${name}" --arg d "${description}" --arg s "${scope}" --argjson a "${actions}" \
+    '{Name: $n, IsCustom: true, Description: $d, Actions: $a, AssignableScopes: [$s]}') || return 1
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    log "DRY-RUN: az role definition create --role-definition ${body}"
+    return 0
+  fi
+  az role definition create --role-definition "${body}" -o none 2>&1
+}
+
 grant_usage_role() {
   local role_name="LumiTure FinOps Reader"
   local scope="/subscriptions/${SUBSCRIPTION_ID}"
-  local role_def
-  role_def=$(cat <<JSON
-{
-  "Name": "${role_name}",
-  "IsCustom": true,
-  "Description": "LumiTure FinOps usage-metrics reader (VM inventory + Azure Monitor metrics).",
-  "Actions": [
+  local description="LumiTure FinOps usage-metrics reader (VM inventory + Azure Monitor metrics)."
+  local actions='[
     "Microsoft.Compute/virtualMachines/read",
     "Microsoft.Compute/virtualMachines/instanceView/read",
     "Microsoft.Compute/skus/read",
     "Microsoft.Insights/Metrics/Read",
     "Microsoft.Resources/subscriptions/read",
     "Microsoft.Resources/subscriptions/resourceGroups/read"
-  ],
-  "AssignableScopes": ["${scope}"]
-}
-JSON
-)
+  ]'
+
   log "Phase 2.6 — Ensuring custom usage role '${role_name}' on subscription…"
-  # Custom-role names are unique per directory (tenant-wide), but a scope-filtered list
-  # only shows roles assignable at THIS subscription — a role created on a prior run/env
-  # is invisible here yet still blocks create-by-name. So: update if we can see it, else
-  # create, and treat an "already exists" create error as success (the role is there; we
-  # just can't list it at this scope) and fall through to the assignment either way.
-  if az role definition list --name "${role_name}" --scope "${scope}" --query "[0].roleName" -o tsv --only-show-errors 2>/dev/null | grep -q .; then
-    run az role definition update --role-definition "${role_def}" -o none 2>/dev/null \
-      || warn "Usage role update failed (continuing to assignment)"
-  elif [[ "${DRY_RUN}" -eq 1 ]]; then
-    log "DRY-RUN: az role definition create"
+  # Custom role names are tenant-wide but a role only appears in a subscription when
+  # that subscription is in assignableScopes. If a same-named role belongs to an
+  # earlier subscription, it is invisible here and still blocks creation. Fall back
+  # to a stable per-subscription name, which works for later separate runs too.
+  local visible existing_json='[]' found_name='' per_sub_name candidate
+  visible=$(az role definition list --custom-role-only true -o json --only-show-errors 2>/dev/null) || visible='[]'
+  [[ -n "${visible}" ]] || visible='[]'
+  per_sub_name="${role_name} (${SUBSCRIPTION_ID:0:8})"
+  for candidate in "${role_name}" "${per_sub_name}"; do
+    existing_json=$(jq -c --arg n "${candidate}" '[.[] | select(.roleName == $n)]' <<<"${visible}") || existing_json='[]'
+    if [[ "${existing_json}" != '[]' ]]; then
+      found_name="${candidate}"
+      break
+    fi
+  done
+
+  if [[ -n "${found_name}" ]]; then
+    role_name="${found_name}"
+    log "  '${role_name}' already covers this subscription — refreshing definition"
+    local merged
+    merged=$(jq -c --arg s "${scope}" --arg d "${description}" --argjson a "${actions}" '
+      .[0]
+      | .assignableScopes = ((.assignableScopes + [$s]) | unique)
+      | .permissions[0].actions = $a
+      | .description = $d
+      | del(.createdOn, .updatedOn, .createdBy, .updatedBy, .type)
+    ' <<<"${existing_json}") || {
+      fail "Could not build the usage role update payload."
+      return 1
+    }
+    if ! run az role definition update --role-definition "${merged}" -o none; then
+      fail "Usage role '${role_name}' update failed."
+      return 1
+    fi
   else
-    local create_err
-    if create_err=$(az role definition create --role-definition "${role_def}" 2>&1); then
-      ok "Usage role created"
-    elif grep -qiE "already exists|RoleDefinitionWithSameNameExists" <<<"${create_err}"; then
-      ok "Usage role already exists in the directory — reusing it (idempotent)"
-    else
-      warn "Usage role create failed — continuing without it:"
-      warn "  ${create_err}"
-      return 0
+    local create_out create_rc=0
+    create_out=$(create_usage_role_definition "${role_name}" "${description}" "${scope}" "${actions}") || create_rc=$?
+    if [[ ${create_rc} -ne 0 ]]; then
+      if grep -F "RoleDefinitionWithSameNameExists" <<<"${create_out}" >/dev/null \
+        || grep -Fi "already exists" <<<"${create_out}" >/dev/null; then
+        log "  '${role_name}' is taken elsewhere in this tenant — creating '${per_sub_name}' for this subscription"
+        role_name="${per_sub_name}"
+        if ! create_out=$(create_usage_role_definition "${role_name}" "${description}" "${scope}" "${actions}"); then
+          fail "Usage role '${role_name}' create failed — ${create_out}"
+          return 1
+        fi
+      else
+        fail "Usage role '${role_name}' create failed — ${create_out}"
+        return 1
+      fi
     fi
   fi
 
@@ -473,7 +536,8 @@ JSON
     warn "  role not yet propagated (attempt ${i}/6) — retrying in 15s…"
     sleep 15
   done
-  warn "Usage role assignment did not succeed after retries — re-run, or assign '${role_name}' to the SP in the portal."
+  fail "Usage role '${role_name}' assignment did not succeed after retries — re-run, or assign it to the SP in the portal."
+  return 1
 }
 
 # -----------------------------------------------------------------------------
@@ -508,7 +572,7 @@ setup_event_subscription() {
   # or the create fails with "Microsoft.EventGrid is not registered". --wait blocks
   # until Registered (no-op/fast if already registered).
   log "Phase 2.7 — Registering Microsoft.EventGrid provider (waiting for completion, can take ~1-2 min)…"
-  run az provider register --namespace Microsoft.EventGrid --wait -o none
+  run az provider register --namespace Microsoft.EventGrid --subscription "${SUBSCRIPTION_ID}" --wait -o none
 
   log "Phase 2.7 — Creating Event Grid subscription '${EVENT_SUB_NAME}' (BlobCreated → LumiTure webhook) on ${STORAGE_ACCOUNT}…"
   if run az eventgrid event-subscription create \
@@ -624,7 +688,7 @@ verify_onboarding() {
     if [[ -n "${mi}" && "${mi}" != "null" ]]; then
       if az role assignment list --assignee "${mi}" --scope "${STORAGE_ACCOUNT_ID}" \
            --query "[?roleDefinitionName=='${ROLE_BLOB_CONTRIBUTOR}'] | length(@)" -o tsv 2>/dev/null \
-           | grep -q '^[1-9]'; then
+           | grep -E '^[1-9]' >/dev/null; then
         ok "  ✓ export '${name}' managed identity has write on storage"
       else
         fail "Export '${name}' managed identity lacks '${ROLE_BLOB_CONTRIBUTOR}' on ${STORAGE_ACCOUNT} — its runs will fail (AccessToStorageAccountDenied) and no data flows."
@@ -634,6 +698,10 @@ verify_onboarding() {
 
   # Event Grid: a subscription must exist AND point at the URL we were given.
   if [[ "${SKIP_EVENT_SUBSCRIPTION}" -eq 0 ]]; then
+    if [[ -z "${STORAGE_ACCOUNT_ID}" ]]; then
+      fail "Cannot verify Event Grid subscription '${EVENT_SUB_NAME}' because the storage account ID is unavailable."
+      return 0
+    fi
     local eg_dest
     eg_dest=$(az eventgrid event-subscription list --source-resource-id "${STORAGE_ACCOUNT_ID}" \
       --query "[?name=='${EVENT_SUB_NAME}'].destination.endpointBaseUrl | [0]" -o tsv 2>/dev/null || true)
@@ -648,17 +716,135 @@ verify_onboarding() {
 }
 
 # -----------------------------------------------------------------------------
+# End-of-run per-subscription read-back summary
+# -----------------------------------------------------------------------------
+
+SUMMARY_FILE=""
+SUMMARY_COLLECTED=0
+SUB_STATUS="INCOMPLETE"
+SUMMARY_STORAGE="-"
+SUMMARY_ACTUAL="not checked"
+SUMMARY_FOCUS="not checked"
+SUMMARY_EVENT="not checked"
+SUMMARY_COST_READER="not checked"
+SUMMARY_USAGE="not checked"
+
+summary_export_state() {
+  local exports_json="$1" name="$2"
+  if [[ "${SKIP_EXPORT}" -eq 1 ]]; then
+    printf '%s' 'skipped --skip-export'
+  elif jq -e --arg n "${name}" --arg sa "${STORAGE_ACCOUNT}" \
+      '[.value[]? | select(.name == $n) | select((.properties.deliveryInfo.destination.resourceId // "") | endswith("/" + $sa))] | length > 0' \
+      >/dev/null <<<"${exports_json}"; then
+    printf '%s' 'present'
+  else
+    printf '%s' 'missing'
+  fi
+}
+
+collect_subscription_summary() {
+  [[ "${SUMMARY_COLLECTED}" -eq 0 ]] || return 0
+  SUMMARY_COLLECTED=1
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    SUMMARY_STORAGE="${STORAGE_ACCOUNT} (dry-run)"
+    SUMMARY_ACTUAL='dry-run'
+    SUMMARY_FOCUS=$([[ "${WITH_FOCUS}" -eq 1 ]] && printf 'dry-run' || printf 'skipped --no-focus')
+    SUMMARY_EVENT=$([[ "${SKIP_EVENT_SUBSCRIPTION}" -eq 1 ]] && printf 'skipped' || printf 'dry-run')
+    SUMMARY_COST_READER='dry-run'
+    SUMMARY_USAGE=$([[ "${WITH_USAGE}" -eq 1 ]] && printf 'dry-run' || printf 'skipped --no-usage')
+    return 0
+  fi
+
+  if [[ -n "${STORAGE_ACCOUNT_ID:-}" ]]; then
+    SUMMARY_STORAGE="${STORAGE_ACCOUNT}"
+  else
+    SUMMARY_STORAGE="${STORAGE_ACCOUNT} (ID unavailable)"
+  fi
+
+  local exports_json='{"value":[]}'
+  if [[ -n "${STORAGE_ACCOUNT_ID:-}" && "${SKIP_EXPORT}" -eq 0 ]]; then
+    exports_json=$(az rest --method GET \
+      --url "https://management.azure.com/subscriptions/${SUBSCRIPTION_ID}/providers/Microsoft.CostManagement/exports?api-version=2023-07-01-preview" \
+      -o json 2>/dev/null) || exports_json='{"value":[]}'
+  fi
+  SUMMARY_ACTUAL=$(summary_export_state "${exports_json}" "${EXPORT_NAME}")
+  SUMMARY_FOCUS=$([[ "${WITH_FOCUS}" -eq 1 ]] \
+    && summary_export_state "${exports_json}" 'daily-focus-cost' \
+    || printf '%s' 'skipped --no-focus')
+
+  if [[ "${SKIP_EVENT_SUBSCRIPTION}" -eq 1 ]]; then
+    SUMMARY_EVENT='skipped'
+  elif [[ -z "${STORAGE_ACCOUNT_ID:-}" ]]; then
+    SUMMARY_EVENT='not checked (storage ID unavailable)'
+  else
+    local event_json event_state event_endpoint
+    event_json=$(az eventgrid event-subscription list --source-resource-id "${STORAGE_ACCOUNT_ID}" -o json 2>/dev/null) || event_json='[]'
+    event_state=$(jq -r --arg n "${EVENT_SUB_NAME}" '[.[]? | select(.name == $n) | .provisioningState // "unknown"] | first // "missing"' <<<"${event_json}")
+    event_endpoint=$(jq -r --arg n "${EVENT_SUB_NAME}" '[.[]? | select(.name == $n) | .destination.endpointBaseUrl // "-"] | first // "-"' <<<"${event_json}")
+    SUMMARY_EVENT="${event_state} | ${event_endpoint}"
+  fi
+
+  local assignments='[]'
+  assignments=$(az role assignment list --assignee "${SP_OBJECT_ID:-}" \
+    --scope "/subscriptions/${SUBSCRIPTION_ID}" -o json 2>/dev/null) || assignments='[]'
+  if jq -e --arg role "${ROLE_COST_READER}" '[.[]? | select(.roleDefinitionName == $role)] | length > 0' >/dev/null <<<"${assignments}"; then
+    SUMMARY_COST_READER='assigned'
+  else
+    SUMMARY_COST_READER='missing'
+  fi
+  if [[ "${WITH_USAGE}" -eq 0 ]]; then
+    SUMMARY_USAGE='skipped --no-usage'
+  elif jq -e '[.[]? | select((.roleDefinitionName // "") | startswith("LumiTure FinOps Reader"))] | length > 0' >/dev/null <<<"${assignments}"; then
+    SUMMARY_USAGE='assigned'
+  else
+    SUMMARY_USAGE='missing'
+  fi
+}
+
+verify_summary_grants() {
+  [[ "${DRY_RUN}" -eq 0 ]] || return 0
+  [[ "${SUMMARY_COST_READER}" == 'assigned' ]] \
+    || fail "Cost Management Reader is not visible in the final read-back."
+  if [[ "${WITH_USAGE}" -eq 1 && "${SUMMARY_USAGE}" != 'assigned' ]]; then
+    fail "Usage custom role is not visible in the final read-back; usage data is not configured."
+  fi
+}
+
+write_subscription_summary() {
+  set +e
+  [[ -n "${SUMMARY_FILE:-}" ]] || return 0
+  collect_subscription_summary
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "${SUBSCRIPTION_ID:-unknown}" "${SUMMARY_STORAGE}" "${SUMMARY_ACTUAL}" \
+    "${SUMMARY_FOCUS}" "${SUMMARY_EVENT}" "${SUMMARY_COST_READER}" \
+    "${SUMMARY_USAGE} / ${SUB_STATUS}" >>"${SUMMARY_FILE}"
+  return 0
+}
+
+print_summary_table() {
+  printf '\nAzure onboarding summary\n'
+  printf '%-38s %-28s %-18s %-18s %-58s %-18s %-30s\n' \
+    'SUBSCRIPTION' 'STORAGE ACCOUNT' 'DAILY ACTUAL' 'DAILY FOCUS' 'EVENT GRID (STATE | ENDPOINT)' 'COST READER' 'USAGE / RESULT'
+  while IFS=$'\t' read -r sub storage actual focus event cost usage_result; do
+    printf '%-38s %-28s %-18s %-18s %-58s %-18s %-30s\n' \
+      "${sub}" "${storage}" "${actual}" "${focus}" "${event}" "${cost}" "${usage_result}"
+  done <"${SUMMARY_FILE}"
+}
+
+# -----------------------------------------------------------------------------
 # Main flow
 # -----------------------------------------------------------------------------
 
-main() {
-  preflight
-  verify_sp_consented
+run_subscription() {
+  prepare_subscription "$1"
+  trap write_subscription_summary EXIT
 
   if [[ "${DISCOVER_ONLY}" -eq 1 ]]; then
+    verify_sp_consented
     log "--discover-only mode — SP consent confirmed, emitting values, exiting before grant/export/submit"
     emit_form_values
-    exit 0
+    SUB_STATUS='OK'
+    return 0
   fi
 
   ensure_storage
@@ -675,23 +861,51 @@ main() {
     log "--skip-export set — grants applied, no Cost Management export created"
   fi
 
-  [[ "${WITH_USAGE}" -eq 1 ]] && grant_usage_role
+  [[ "${WITH_USAGE}" -eq 1 ]] && grant_usage_role || true
 
   verify_onboarding
+  collect_subscription_summary
+  verify_summary_grants
 
   emit_form_values
-  submit_to_lumiture
+  submit_to_lumiture || fail "LumiTure subscription registration failed."
 
   # Never claim success we didn't verify. A failed export/grant only warned above;
   # here it becomes a non-zero exit with a named summary, so a half-broken
   # onboarding (FOCUS-only, ungranted MI, misrouted export) can't read as complete.
   if [[ "${#FAILURES[@]}" -gt 0 ]]; then
     err "Azure onboarding INCOMPLETE — ${#FAILURES[@]} problem(s):"
+    local f
     for f in "${FAILURES[@]}"; do err "  • ${f}"; done
     err "Fix the above and re-run. Data will NOT flow until every item is resolved."
-    exit 1
+    return 1
   fi
+  SUB_STATUS='OK'
   ok "Azure onboarding complete — structure verified. Cost data lands in ~1 day (first export run + ingestion); confirm tomorrow, not today."
+}
+
+main() {
+  preflight
+  verify_sp_consented
+
+  SUMMARY_FILE=$(mktemp)
+  local active_sub any_incomplete=0 sub rc
+  active_sub=$(az account show --query id -o tsv 2>/dev/null || true)
+  for sub in "${SUBSCRIPTION_IDS[@]}"; do
+    # A failed subscription must not prevent remaining subscriptions from being
+    # attempted. The subshell also keeps per-subscription globals independent.
+    set +e
+    ( set -e; run_subscription "${sub}" )
+    rc=$?
+    set -e
+    [[ ${rc} -eq 0 ]] || any_incomplete=1
+  done
+  print_summary_table
+  if [[ -n "${active_sub}" && "${DRY_RUN}" -eq 0 ]]; then
+    az account set --subscription "${active_sub}" >/dev/null 2>&1 || warn "Could not restore the original active subscription (${active_sub})."
+  fi
+  rm -f "${SUMMARY_FILE}"
+  [[ ${any_incomplete} -eq 0 ]] || exit 1
 }
 
 main "$@"
