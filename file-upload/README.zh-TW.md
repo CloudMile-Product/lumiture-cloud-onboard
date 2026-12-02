@@ -23,7 +23,7 @@
 | Azure | **Cost and usage details (actual)** 與 **FOCUS** 兩份成本匯出（Cost Management）；actual 目前讀得到 MCA 帳戶與 CSP 訂閱，見 [`azure.md`](azure.md) | CSV（可 gzip） | [`azure.md`](azure.md) |
 | GCP | **Detailed usage cost** 與 **Pricing** 兩份 BigQuery 匯出（不是 FOCUS 檔） | Avro | [`gcp.md`](gcp.md) |
 
-GCP 請送這兩份 BigQuery 匯出，而不是 FOCUS 檔。用 Avro 而非 CSV，是為了保留 `labels`、`credits`、`project` 等巢狀欄位。資源使用率（rightsizing）資料**不在**這條路徑內；上表的 detailed usage cost 屬於帳單資料，**包含在內**。只看最近幾天的功能（異常偵測、LumiTag），對月結後才上傳的月份幾乎沒有資料可顯示。
+GCP 請送這兩份 BigQuery 匯出，而不是 FOCUS 檔。用 Avro 而非 CSV，是為了保留 `labels`、`credits`、`project` 等巢狀欄位。資源使用率（rightsizing）資料**不在**這條路徑內；上表的 detailed usage cost 屬於帳單資料，**包含在內**。異常偵測只看最近幾天，所以月結後才上傳的月份不會產生警示。LumiTag 仍可在成本頁面依標籤分組上傳的月份，但值的建議與預覽只涵蓋最近 30 天，所以月結後的月份需要自行輸入值，預覽也會是空的。
 
 ## 開始之前
 

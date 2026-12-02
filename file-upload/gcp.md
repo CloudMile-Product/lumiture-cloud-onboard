@@ -7,7 +7,7 @@ Send **two** datasets: the detailed usage cost export and the pricing export, bo
 - **Detailed usage cost** export to BigQuery is enabled (table `gcp_billing_export_resource_v1_<BILLING_ACCOUNT_ID>`; the billing account ID in the table name uses underscores, not dashes).
 - **Pricing** export to BigQuery is enabled (table `cloud_pricing_export`).
 - **History.** How much billing history exists depends on the dataset location ([Google](https://docs.cloud.google.com/billing/docs/how-to/export-data-bigquery)). When the export is first enabled, a **multi-region (EU/US)** dataset is backfilled from the start of the *previous month*; a single-region dataset starts **on the day the export was enabled**. An export that has been running for a while already holds the months accumulated since. A new export can take up to five days to finish backfilling, and re-enabling an export does not backfill again, so wait before exporting a month right after enabling it. **Google does not backfill pricing**: there is no pricing data from before the day it was enabled. Tell LumiTure your dataset location and both enable dates before exporting. Enabling either export is Console-only ([Google docs](https://cloud.google.com/billing/docs/how-to/export-data-bigquery-setup)).
-- **Permissions** (typically): the account that runs the SQL needs to run BigQuery jobs (`bigquery.jobs.create`) and read the export dataset, and needs write (create object) permission on a Cloud Storage bucket in the **same location** as the dataset; for the download step it also needs permission to list and read the objects in that bucket.
+- **Permissions** (typically): the account that runs the SQL needs to run BigQuery jobs (`bigquery.jobs.create`) and read the export dataset, and needs write (create object) permission on a Cloud Storage bucket in the **same location** as the dataset; whichever identity downloads the files or [copies them directly](#send) also needs permission to list and read the objects in that bucket.
 
 ## Export to Avro in your own bucket
 
@@ -72,8 +72,8 @@ gsutil -m cp -r gs://YOUR_BUCKET/lumiture/RUN_DATE gs://<destination from LumiTu
 
 The copy happens inside Cloud Storage, so nothing is downloaded: in a test, 41 files totalling 7.6 GB took 4 seconds. To run it as a service account from your own login, put `-i SERVICE_ACCOUNT_EMAIL` right after `gsutil` (you need the Service Account Token Creator role on that account).
 
-- **Use `gsutil cp`, not `gcloud storage cp`.** The identity may create objects but not read them, and `gcloud storage cp` reads the destination first: it stops with a `storage.objects.get` permission error.
-- **A folder can be sent once.** The identity cannot overwrite, so sending the same file names again fails with a `storage.objects.delete` permission error. To resend, export into a new `RUN_DATE` folder and send that one.
+- **Use `gsutil cp`, not `gcloud storage cp`.** This is deliberate, although `gcloud storage` is the newer tool: the identity may create objects but not read them, and `gcloud storage cp` reads the destination first, so it stops with a `storage.objects.get` permission error. Do not replace the command above with it.
+- **A folder can be sent once.** The identity cannot overwrite, so sending the same file names again fails with a `storage.objects.delete` permission error. To resend, tell LumiTure first: a new `RUN_DATE` folder has different file names, so LumiTure removes the earlier folder before you send it, or both are loaded and costs are counted twice (see [Sending a month again](README.md#before-you-start)).
 
 This was tested with the identity and the destination in one project, so a grant across organizations has not been exercised.
 
