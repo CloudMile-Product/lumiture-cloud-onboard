@@ -20,7 +20,7 @@ Do these steps twice, once per export in the table above.
 3. Set the table settings from the table above. For FOCUS 1.0 the data has **hourly** granularity only; selectable granularity starts with FOCUS 1.2 ([AWS](https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-focus-1-2-migrating.html)). Stay on FOCUS 1.0 unless LumiTure tells you it accepts 1.2.
 4. Format **Parquet**. Do not choose GZIP CSV for the CUR 2.0 export: in a test such a file did not load, because columns like `resource_tags` and `product` arrive as text in CSV. A FOCUS export loads in either format, but keep both exports on Parquet. The first delivery can take up to a day after you create the export. AWS can restate the previous billing period for up to two weeks after it ends, so send a month only once it is final.
 5. Choose an S3 bucket **in your own account** (keep it private), give each export its own S3 prefix (for example `cur2` and `focus`), choose to **overwrite** the existing export file rather than create a new file each time, then create the export. If the bucket uses a customer-managed KMS key, its key policy must allow the Data Exports service, or delivery fails.
-6. Download **every file of each delivered period** (the data files plus the manifest) from your bucket and send them with [`upload.sh`](upload.sh), or skip the download and [send by direct copy](#send-by-direct-copy).
+6. Download **every file of each delivered period** (all the `.parquet` data files; the manifests under `metadata/` are not needed) from your bucket and send them with [`upload.sh`](upload.sh), or skip the download and [send by direct copy](#send-by-direct-copy).
 
 ## CLI route
 
@@ -67,7 +67,7 @@ Replace `YOUR_BUCKET` with a new bucket name and `ACCOUNT_ID` with your 12-digit
 | CUR 2.0 | `<prefix>/<export name>/data/BILLING_PERIOD=YYYY-MM/<export name>-00001.snappy.parquet` | `<prefix>/<export name>/metadata/BILLING_PERIOD=YYYY-MM/` |
 | FOCUS 1.0 | `<prefix>/<export name>/data/billing_period=YYYY-MM/<export name>-00001.snappy.parquet` | `<prefix>/<export name>/metadata/billing_period=YYYY-MM/` |
 
-`<prefix>` is the S3 prefix you set (`cur2` and `focus` in the example requests). Note the spelling: **uppercase** `BILLING_PERIOD=` for CUR 2.0, **lowercase** `billing_period=` for FOCUS; S3 key names are case-sensitive. A month can have several data files: send **all** of them and the manifest, and tell LumiTure which export and month each belongs to.
+`<prefix>` is the S3 prefix you set (`cur2` and `focus` in the example requests). Note the spelling: **uppercase** `BILLING_PERIOD=` for CUR 2.0, **lowercase** `billing_period=` for FOCUS; S3 key names are case-sensitive. A month can have several data files: send **all** of them, and tell LumiTure which export and month each belongs to.
 
 **File size.** Hourly CUR 2.0 with resource IDs is much larger than FOCUS. Tell LumiTure the size of every file before asking for upload URLs (see [How to send](README.md#how-to-send)).
 
@@ -108,5 +108,6 @@ The person running the CLI route needs these actions (shown on `Resource: "*"` f
 | `bcm-data-exports:ListExports`, `bcm-data-exports:GetExport` | checking existing exports, quota and status |
 | `s3:CreateBucket`, `s3:PutBucketPolicy`, `s3:PutBucketPublicAccessBlock` | only if you create and configure the destination bucket yourself |
 | `s3:ListBucket`, `s3:GetObject` | only to download the delivered files, or to [send them by direct copy](#send-by-direct-copy) |
+| `s3:PutObject` on the LumiTure destination | only to [send by direct copy](#send-by-direct-copy); LumiTure allows it on the destination it gives you |
 
 The console route may need more (table and bucket discovery, billing console access). If you hit an access error, ask your administrator.

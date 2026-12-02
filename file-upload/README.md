@@ -4,7 +4,7 @@
 
 > **Preview.** LumiTure confirms the scope, the file list and the upload method with you before you start. Contact your LumiTure representative first.
 
-The guided flows ([`gcp/`](../gcp/), [`azure/`](../azure/)) need you to **grant LumiTure access** to your billing data. If your security policy does not allow that, use this path instead: **you export the billing files yourself, in your own identity, and send them to LumiTure.** Nothing is granted, and LumiTure never reads your cloud.
+The guided flows ([`gcp/`](../gcp/), [`azure/`](../azure/)) need you to **grant LumiTure access** to your billing data. If your security policy does not allow that, use this path instead: **you export the billing files yourself, in your own identity, and send them to LumiTure.** You grant LumiTure no access to your cloud, and LumiTure never reads it.
 
 Use it for a **one-time import** of past months, or, if you can keep sending files, a **recurring feed**.
 
