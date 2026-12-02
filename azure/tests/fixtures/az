@@ -21,7 +21,7 @@ case "${1:-}" in
     ;;
   role)
     case "${2:-}" in
-      definition) printf '%s\n' '[]' ;;
+      definition) printf '%s\n' "${AZ_FIXTURE_ROLE_DEFS:-[]}" ;;
       assignment) printf '%s\n' '0' ;;
     esac
     ;;

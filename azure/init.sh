@@ -495,17 +495,27 @@ grant_usage_role() {
   # that subscription is in assignableScopes. If a same-named role belongs to an
   # earlier subscription, it is invisible here and still blocks creation. Fall back
   # to a stable per-subscription name, which works for later separate runs too.
-  local visible existing_json='[]' found_name='' per_sub_name candidate
+  # A visible same-named role is only refreshed when its description carries this kit's
+  # marker; a customer's own role with the same name is never modified.
+  local visible existing_json='[]' found_name='' per_sub_name candidate shared_foreign=0
   visible=$(az role definition list --custom-role-only true -o json --only-show-errors 2>/dev/null) || visible='[]'
   [[ -n "${visible}" ]] || visible='[]'
   per_sub_name="${role_name} (${SUBSCRIPTION_ID:0:8})"
   for candidate in "${role_name}" "${per_sub_name}"; do
     existing_json=$(jq -c --arg n "${candidate}" '[.[] | select(.roleName == $n)]' <<<"${visible}") || existing_json='[]'
-    if [[ "${existing_json}" != '[]' ]]; then
+    [[ "${existing_json}" != '[]' ]] || continue
+    if jq -e --arg d "${description}" '.[0].description == $d' >/dev/null <<<"${existing_json}"; then
       found_name="${candidate}"
       break
     fi
+    if [[ "${candidate}" == "${per_sub_name}" ]]; then
+      fail "Custom role '${per_sub_name}' exists but was not created by this kit — rename or remove it, then re-run."
+      return 1
+    fi
+    warn "  Custom role '${candidate}' exists but was not created by this kit — leaving it untouched."
+    shared_foreign=1
   done
+  [[ -n "${found_name}" || "${shared_foreign}" -eq 0 ]] || role_name="${per_sub_name}"
 
   if [[ -n "${found_name}" ]]; then
     role_name="${found_name}"
