@@ -162,6 +162,10 @@ done
 # instead of inheriting the first subscription's derived storage name.
 STORAGE_ACCOUNT_REQUESTED="${STORAGE_ACCOUNT}"
 STORAGE_RG_REQUESTED="${STORAGE_RG}"
+for _subscription in ${SUBSCRIPTION_IDS[@]+"${SUBSCRIPTION_IDS[@]}"}; do
+  [[ "${_subscription}" =~ ^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$ ]] \
+    || die "Subscription ID '${_subscription}' is not a GUID — pass IDs, not names."
+done
 # Storage account names are globally unique, so one explicit name cannot serve several subscriptions.
 [[ -z "${STORAGE_ACCOUNT_REQUESTED}" || "${#SUBSCRIPTION_IDS[@]}" -le 1 ]] \
   || die "--storage-account names one account, so it cannot be used with several subscriptions — omit it to get one default account per subscription"
@@ -308,8 +312,23 @@ ensure_storage() {
 # Phase 2 — RBAC grants to the LumiTure SP
 # -----------------------------------------------------------------------------
 
+# True when the SP already holds this role at exactly this scope (keeps re-runs idempotent
+# on CLI versions that reject a duplicate create with RoleAssignmentExists).
+sp_has_role_at_scope() {
+  local role="$1" scope="$2" existing
+  [[ "${DRY_RUN}" -eq 0 ]] || return 1
+  existing=$(az role assignment list --assignee "${SP_OBJECT_ID}" --scope "${scope}" -o json --only-show-errors 2>/dev/null) || return 1
+  jq -e --arg r "${role}" --arg s "${scope}" \
+    '[.[]? | select(.roleDefinitionName == $r and ((.scope // "") | ascii_downcase) == ($s | ascii_downcase))] | length > 0' \
+    >/dev/null <<<"${existing}"
+}
+
 grant_cost_reader() {
   log "Phase 2 — Granting '${ROLE_COST_READER}' on subscription ${SUBSCRIPTION_ID} to LumiTure SP…"
+  if sp_has_role_at_scope "${ROLE_COST_READER}" "/subscriptions/${SUBSCRIPTION_ID}"; then
+    ok "Subscription-level '${ROLE_COST_READER}' already assigned"
+    return 0
+  fi
   run az role assignment create \
     --assignee-object-id "${SP_OBJECT_ID}" \
     --assignee-principal-type ServicePrincipal \
@@ -321,6 +340,10 @@ grant_cost_reader() {
 
 grant_blob_reader() {
   log "Phase 2 — Granting '${ROLE_BLOB_READER}' on storage account ${STORAGE_ACCOUNT} to LumiTure SP…"
+  if sp_has_role_at_scope "${ROLE_BLOB_READER}" "${STORAGE_ACCOUNT_ID}"; then
+    ok "Storage-level '${ROLE_BLOB_READER}' already assigned"
+    return 0
+  fi
   run az role assignment create \
     --assignee-object-id "${SP_OBJECT_ID}" \
     --assignee-principal-type ServicePrincipal \
@@ -499,7 +522,13 @@ grant_usage_role() {
       return 1
     }
     if ! run az role definition update --role-definition "${merged}" -o none; then
-      warn "Usage role '${role_name}' update failed (it is still assignable here) — continuing to the assignment."
+      if jq -e --argjson a "${actions}" '(.[0].permissions[0].actions // []) as $have | all($a[]; . as $x | $have | index($x))' \
+          >/dev/null <<<"${existing_json}"; then
+        warn "Usage role '${role_name}' update failed, but it already grants every required action — continuing to the assignment."
+      else
+        fail "Usage role '${role_name}' update failed and the existing definition lacks required actions — fix the role or delete it and re-run."
+        return 1
+      fi
     fi
   else
     local create_out create_rc=0
@@ -520,6 +549,10 @@ grant_usage_role() {
     fi
   fi
 
+  if sp_has_role_at_scope "${role_name}" "${scope}"; then
+    ok "Usage custom role '${role_name}' already assigned to LumiTure SP"
+    return 0
+  fi
   log "Phase 2.6 — Assigning '${role_name}' to LumiTure SP (custom roles can take ~1m to propagate)…"
   local i
   for i in 1 2 3 4 5 6; do
@@ -703,11 +736,10 @@ verify_onboarding() {
       fail "Cannot verify Event Grid subscription '${EVENT_SUB_NAME}' because the storage account ID is unavailable."
       return 0
     fi
-    local eg_dest eg_state
-    eg_dest=$(az eventgrid event-subscription list --source-resource-id "${STORAGE_ACCOUNT_ID}" \
-      --query "[?name=='${EVENT_SUB_NAME}'].destination.endpointBaseUrl | [0]" -o tsv 2>/dev/null || true)
-    eg_state=$(az eventgrid event-subscription list --source-resource-id "${STORAGE_ACCOUNT_ID}" \
-      --query "[?name=='${EVENT_SUB_NAME}'].provisioningState | [0]" -o tsv 2>/dev/null || true)
+    local eg_json eg_dest eg_state
+    eg_json=$(az eventgrid event-subscription list --source-resource-id "${STORAGE_ACCOUNT_ID}" -o json 2>/dev/null) || eg_json='[]'
+    eg_dest=$(jq -r --arg n "${EVENT_SUB_NAME}" '[.[]? | select(.name == $n)][0].destination.endpointBaseUrl // empty' <<<"${eg_json}" 2>/dev/null || true)
+    eg_state=$(jq -r --arg n "${EVENT_SUB_NAME}" '[.[]? | select(.name == $n)][0].provisioningState // empty' <<<"${eg_json}" 2>/dev/null || true)
     if [[ -z "${eg_dest}" ]]; then
       fail "Event Grid subscription '${EVENT_SUB_NAME}' is missing — blobs will never reach LumiTure."
     elif [[ "${eg_state}" != "Succeeded" ]]; then
