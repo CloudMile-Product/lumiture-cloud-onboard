@@ -43,6 +43,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ ${#SUBS[@]} -gt 0 ]] || { sed -n '2,21p' "$0"; exit 2; }
+for sub in "${SUBS[@]}"; do
+  if ! [[ "${sub}" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; then
+    echo "Invalid subscription ID: '${sub}' — subscription IDs must be GUIDs." >&2
+    sed -n '2,21p' "$0" >&2
+    exit 2
+  fi
+done
 for t in az jq; do command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 2; }; done
 
 ACCT=$(az account show -o json 2>/dev/null) || { echo "No active az login — run 'az login' first (or 'az login --allow-no-subscriptions' if this account has no subscriptions yet)" >&2; exit 2; }
@@ -80,8 +87,29 @@ JQ_ALLOWED='
 '
 
 # Role-assignment rights that come only from a CONDITIONAL assignment (delegation limited to
-# certain roles or principals) can't be evaluated here, so they must not count as READY.
+# certain roles or principals) normally can't be evaluated here, so they must not count as READY.
+# The one safe exception is Azure Portal's standard "allow assigning all roles except privileged
+# administrator roles" condition. init.sh never assigns any of those privileged roles.
 # The permissions API omits conditions, so read the caller's role assignments directly.
+is_standard_nonprivileged_delegation_condition() {
+  local condition="$1" id found_ids='' expected_ids=(
+    '8e3af657-a8ff-443c-a75c-2fe8c4bcb635'
+    '18d7d88d-d35e-4fb5-a5c3-7773c20a72d9'
+    'f58310d9-a9f6-439a-9e8d-f62e7b41a168'
+  )
+  # Require the portal's action/role-definition restriction and GuidNotEquals;
+  # merely containing the same IDs is not enough to prove the condition is safe.
+  grep -Fi 'Microsoft.Authorization/roleAssignments/write' <<<"${condition}" >/dev/null || return 1
+  grep -Fi 'RoleDefinitionId' <<<"${condition}" >/dev/null || return 1
+  grep -Fi 'GuidNotEquals' <<<"${condition}" >/dev/null || return 1
+  found_ids=$(grep -Eo '[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}' <<<"${condition}" \
+    | tr '[:upper:]' '[:lower:]' | sort -u) || return 1
+  [[ $(wc -l <<<"${found_ids}") -eq 3 ]] || return 1
+  for id in "${expected_ids[@]}"; do
+    grep -Fx "${id}" <<<"${found_ids}" >/dev/null || return 1
+  done
+}
+
 check_unconditional_delegation() {
   local sub="$1" me_id asg='[]' page pages=0 url defs='[]' rid def skipped=0
   if ! me_id=$(az ad signed-in-user show --query id -o tsv 2>/dev/null) || [[ -z "${me_id}" ]]; then
@@ -119,9 +147,32 @@ check_unconditional_delegation() {
   if [[ "$(grants "${uncond}")" == "true" ]]; then
     pass "can assign roles to LumiTure (roleAssignments/write, unconditional)"
   elif [[ "$(grants "${cond}")" == "true" ]]; then
-    fail "your right to assign roles comes from a conditional assignment, which this check can't evaluate. init.sh assigns Cost Management Reader, Storage Blob Data Reader, Storage Blob Data Contributor and a custom role — none of them privileged admin roles. If your condition is the portal's 'allow assigning all roles except privileged administrator roles' option, init.sh will work: send this output to LumiTure to confirm (condition below)"
-    conds=$(jq -r '[.value[] | select(.properties.condition != null) | .properties.condition] | unique | .[]' <<<"${asg}")
-    while IFS= read -r c; do [[ -n "${c}" ]] && info "condition: $(tr -s ' \n' ' ' <<<"${c}" | cut -c1-400)"; done <<<"${conds}"
+    # Evaluate only conditional assignments whose role definition grants this action.
+    # Any other or unparseable delegation condition stays a FAIL rather than assuming
+    # that a similar-looking condition permits the script's assignments.
+    local record c role_perms safe=1 saw=0
+    while IFS= read -r record; do
+      [[ -n "${record}" ]] || continue
+      c=$(jq -r '.condition' <<<"${record}")
+      role_perms=$(jq -c '.permissions' <<<"${record}")
+      if [[ "$(grants "{\"value\":${role_perms}}")" == "true" ]]; then
+        saw=1
+        is_standard_nonprivileged_delegation_condition "${c}" || safe=0
+      fi
+    done < <(jq -c --argjson defs "${defs}" '
+      [.value[] | select(.properties.condition != null) | . as $assignment
+       | $assignment.properties.roleDefinitionId as $role_id
+       | ($defs[] | select(.id == $role_id) | .permissions) as $permissions
+       | {condition: $assignment.properties.condition, permissions: $permissions}] | .[]
+    ' <<<"${asg}")
+    if [[ ${saw} -eq 1 && ${safe} -eq 1 ]]; then
+      pass "can assign the non-privileged roles used by init.sh (standard portal condition)"
+      info "conditional delegation excludes only Owner, User Access Administrator and RBAC Administrator; init.sh assigns none of them"
+    else
+      fail "your right to assign roles comes from a conditional assignment that this check cannot prove permits init.sh's roles. init.sh assigns Cost Management Reader, Storage Blob Data Reader, Storage Blob Data Contributor and a custom role — none are privileged admin roles. Use the portal's standard 'allow assigning all roles except privileged administrator roles' condition, or ask LumiTure to verify by hand"
+      conds=$(jq -r '[.value[] | select(.properties.condition != null) | .properties.condition] | unique | .[]' <<<"${asg}")
+      while IFS= read -r c; do [[ -n "${c}" ]] && info "condition: $(tr -s ' \n' ' ' <<<"${c}" | cut -c1-400)"; done <<<"${conds}"
+    fi
   elif [[ ${skipped} -gt 0 ]]; then
     fail "could not read ${skipped} of your role definition(s), so your role-assignment rights can't be confirmed — ask LumiTure to verify by hand"
   else
