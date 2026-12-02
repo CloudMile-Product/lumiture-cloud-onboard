@@ -154,14 +154,14 @@ check_unconditional_delegation() {
     # Evaluate only conditional assignments whose role definition grants this action.
     # Any other or unparseable delegation condition stays a FAIL rather than assuming
     # that a similar-looking condition permits the script's assignments.
-    local record c role_perms safe=1 saw=0
+    local record c role_perms safe=0 saw=0
     while IFS= read -r record; do
       [[ -n "${record}" ]] || continue
       c=$(jq -r '.condition' <<<"${record}")
       role_perms=$(jq -c '.permissions' <<<"${record}")
       if [[ "$(grants "{\"value\":${role_perms}}")" == "true" ]]; then
         saw=1
-        is_standard_nonprivileged_delegation_condition "${c}" || safe=0
+        ! is_standard_nonprivileged_delegation_condition "${c}" || safe=1
       fi
     done < <(jq -c --argjson defs "${defs}" '
       [.value[] | select(.properties.condition != null) | . as $assignment
