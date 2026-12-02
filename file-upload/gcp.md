@@ -55,8 +55,8 @@ EXPORT DATA OPTIONS (
   format = 'AVRO', use_avro_logical_types = true
 ) AS
 SELECT * FROM `PROJECT.DATASET.cloud_pricing_export`
-WHERE _PARTITIONTIME >= TIMESTAMP('YYYY-MM-DD')   -- first day to send
-  AND _PARTITIONTIME <  TIMESTAMP('YYYY-MM-DD')   -- first day NOT to send
+WHERE _PARTITIONTIME >= TIMESTAMP('YYYY-MM-DD')   -- first day to send; if timePartitioning has a field,
+  AND _PARTITIONTIME <  TIMESTAMP('YYYY-MM-DD')   -- first day NOT to send; use that column instead of _PARTITIONTIME
 ORDER BY export_time;                             -- fewer files, see above
 ```
 
