@@ -784,9 +784,19 @@ collect_subscription_summary() {
     SUMMARY_EVENT="${event_state} | ${event_endpoint}"
   fi
 
-  local assignments='[]'
-  assignments=$(az role assignment list --assignee "${SP_OBJECT_ID:-}" \
-    --scope "/subscriptions/${SUBSCRIPTION_ID}" -o json 2>/dev/null) || assignments='[]'
+  # Role assignments are eventually consistent: one made seconds ago can be missing from
+  # the list, so retry for about a minute before reporting a grant as missing.
+  local assignments='[]' attempt want_usage
+  want_usage=$([[ "${WITH_USAGE}" -eq 1 ]] && printf 1 || printf 0)
+  for attempt in 1 2 3 4 5; do
+    assignments=$(az role assignment list --assignee "${SP_OBJECT_ID:-}" \
+      --scope "/subscriptions/${SUBSCRIPTION_ID}" -o json 2>/dev/null) || assignments='[]'
+    jq -e --arg role "${ROLE_COST_READER}" --argjson u "${want_usage}" '
+      ([.[]? | select(.roleDefinitionName == $role)] | length > 0)
+      and ($u == 0 or ([.[]? | select((.roleDefinitionName // "") | startswith("LumiTure FinOps Reader"))] | length > 0))
+    ' >/dev/null <<<"${assignments}" && break
+    [[ ${attempt} -lt 5 ]] && { log "  role assignments not visible yet (read-back ${attempt}/5) — retrying in 15s…"; sleep 15; }
+  done
   if jq -e --arg role "${ROLE_COST_READER}" '[.[]? | select(.roleDefinitionName == $role)] | length > 0' >/dev/null <<<"${assignments}"; then
     SUMMARY_COST_READER='assigned'
   else
