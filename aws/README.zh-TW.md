@@ -76,7 +76,7 @@
 3. 建立客戶管理政策——**內容與 LumiTure 驗證文件完全一致**；偵測到舊版本漂移時就地更新（新增預設版本）。
 4. 建立跨帳號角色（信任 LumiTure 帳號＋ExternalId、無 MFA 條件）並附掛政策；重跑時**沿用既有 ExternalId**（已送出的表單值不失效）。
 5. **（選配，`--with-usage`）** 部署成員帳號監控 StackSet 與管理帳號監控 stack——見[用量整合（選配）](#用量整合選配)。
-6. **Phase 5 結構自檢**：回讀實際狀態——信任主體與 ExternalId、政策已附掛、政策文件與預期完全相等（即 LumiTure 權限檢查的同一種比對）；使用 `--with-usage` 時另檢查 StackSet 與管理帳號的 stack 及角色。
+6. **Phase 5 結構自檢**：回讀實際狀態——信任主體與 ExternalId、政策已附掛、政策文件與預期完全相等（即 LumiTure 權限檢查的同一種比對）；使用 `--with-usage` 時另檢查 StackSet 與管理帳號的 stack 及角色。兩個例外：重跑時未帶 `--usage-external-id` 無法驗證管理帳號角色的 ExternalId；手動建立的角色只檢查信任設定——見[用量整合（選配）](#用量整合選配)。
 7. 輸出表單值（或以 `--lumiture-jwt` 自動送出：權限檢查 → 整合 → 用量）。
 
 客戶本機零安裝；身分驗證全程留在客戶 AWS 帳號內；LumiTure 只能透過 ExternalId 把關的 AssumeRole 取得受限權限，永不接觸客戶憑證。
@@ -95,13 +95,13 @@ Rightsizing／用量資料需要在每個涵蓋帳號部署一組唯讀監控角
 
 > **StackSet 名稱**：預設為 `LumiTureAccountMemberMonitoringSet-<帳號 ID>`（LumiTure 要求名稱在所有客戶間不可重複）。若已有先前建立、名為 `LumiTureAccountMemberMonitoringSet` 的 StackSet，則沿用。
 >
-> **重跑且 StackSet 已存在時**：ExternalId 參數為 NoEcho（寫入後讀不回來），腳本因此不輸出、也不送出用量表單值。若用量已接通則無須處理；否則請以 `--usage-external-id` 帶入**建立當次**的值。若 LumiTure 之後更新過託管範本，重跑會就地更新 StackSet（參數含 ExternalId 皆保留），成員帳號角色隨之取得新權限。腳本只會動屬於 LumiTure 的既有 StackSet（service-managed、LumiTure principal、預期的角色名稱），其他情況一律停止。
+> **重跑且 StackSet 已存在時**：ExternalId 參數為 NoEcho（寫入後讀不回來），腳本因此不輸出、也不送出用量表單值。若用量已接通則無須處理；否則請以 `--usage-external-id` 帶入**建立當次**的值。若 LumiTure 之後更新過託管範本，重跑會就地更新 StackSet（參數含 ExternalId 皆保留），成員帳號角色隨之取得新權限。腳本只會動屬於 LumiTure 的既有 StackSet（service-managed、LumiTure principal、預期的角色名稱），其他情況一律判定失敗（以非零結束、不自動送出）。
 
-> **付款帳號會自動涵蓋。** AWS 不會把 service-managed StackSet 部署到管理帳號本身，因此本 kit 會額外建立管理帳號的一般 stack；只有要略過時才使用 `--no-management-usage-role`（wrapper：`NO_MANAGEMENT_USAGE_ROLE=1`）。
+> **首次執行時，付款帳號會自動涵蓋。** AWS 不會把 service-managed StackSet 部署到管理帳號本身，因此本 kit 會額外建立管理帳號的一般 stack；只有要略過時才使用 `--no-management-usage-role`（wrapper：`NO_MANAGEMENT_USAGE_ROLE=1`）。StackSet 已存在、重跑又未帶 `--usage-external-id` 時可能會略過——見下一則。
 >
-> **StackSet 已存在、但不知道用量 ExternalId 時：**管理帳號的 stack 必須與 StackSet 使用同一個用量 ExternalId。重跑時若未帶 `--usage-external-id`：已有管理帳號 stack 就沿用它原本的 ExternalId（並更新範本）；還沒有則警告並略過建立，而不是自行猜一個值。若帶入的 `--usage-external-id` 與管理帳號角色目前信任的值不同，執行會停止。
+> **StackSet 已存在、但不知道用量 ExternalId 時：**管理帳號的 stack 必須與 StackSet 使用同一個用量 ExternalId。重跑時若未帶 `--usage-external-id`：已有管理帳號 stack 就沿用它原本的 ExternalId（並更新範本）；還沒有則警告並略過建立，而不是自行猜一個值，執行最後仍會顯示 `AWS onboarding complete`。未帶 `--usage-external-id` 時，Phase 5 也不會驗證管理帳號角色的 ExternalId（讀不回來）。若帶入的 `--usage-external-id` 與管理帳號角色目前信任的值不同，執行會判定失敗（以非零結束、不自動送出）。
 >
-> **先前手動建立的角色：**若管理帳號已有監控角色（依舊版說明手動建立），且以相同的用量 ExternalId 信任 LumiTure，腳本會保留並檢查它；同名但不符合的角色則會讓執行停止。
+> **先前手動建立的角色：**若管理帳號已有監控角色（依舊版說明手動建立），且以相同的用量 ExternalId 信任 LumiTure，腳本會保留它並檢查信任設定（主體與 ExternalId；不檢查權限，也不會依範本更新）；同名但不符合的角色則會讓執行判定失敗（以非零結束、不自動送出）。
 >
 > **經銷商（AWS Partner）代為出帳的帳號無法介接。** 這類帳號是經銷商 Organization 的成員帳號，合併帳單在經銷商的付款帳號，本腳本會拒絕執行。請聯絡 LumiTure 窗口。
 
