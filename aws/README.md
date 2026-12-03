@@ -52,7 +52,7 @@ Every argument defaults correctly for production: **role** = `LumiTureIntegratio
 3. Creates the customer-managed policy — the **exact document LumiTure validates** (strict equality; the script never "improves" it) — and updates it in place if a previous version drifted
 4. Creates the cross-account role trusting `arn:aws:iam::536697256548:root` (LumiTure's account — public by design, like the GCP service-account email) with your **ExternalId**, no MFA condition, and attaches the policy
 5. **(opt-in, `--with-usage`)** Deploys LumiTure's member-account monitoring StackSet plus its management-account monitoring stack — see [Usage integration](#usage-integration-optional)
-6. **Verifies the result (Phase 5)** by reading the live state back: trust principal + ExternalId, policy attached, policy document strictly equal to the expected one. See [Failures are fatal](#failures-are-fatal)
+6. **Verifies the result (Phase 5)** by reading the live state back: trust principal + ExternalId, policy attached, policy document strictly equal to the expected one, and with `--with-usage` the StackSet and the management-account stack and role. See [Failures are fatal](#failures-are-fatal)
 7. Prints the form values (or auto-submits with `--lumiture-jwt`: permission check → integrate → usage)
 
 Zero install on the customer's machine. Auth stays in the customer's AWS identity. LumiTure never sees the customer's credentials — it only ever assumes the role you created, gated by the ExternalId.
@@ -89,7 +89,7 @@ Billing must connect first; usage can always be added later from the [usage wiza
 
 > **Management-account coverage is automatic.** AWS never deploys a service-managed StackSet to the payer account itself, so this kit also creates the normal management-account stack; opt out only with `--no-management-usage-role` (or `NO_MANAGEMENT_USAGE_ROLE=1` in the wrapper).
 >
-> **Existing StackSet, unknown ExternalId:** the management-account stack must use the same usage ExternalId as the StackSet, so a re-run without `--usage-external-id` skips it with a warning instead of guessing.
+> **Existing StackSet, unknown ExternalId:** the management-account stack must use the same usage ExternalId as the StackSet. A re-run without `--usage-external-id` keeps the ExternalId already on an existing management stack (and refreshes its template); if there is no management stack yet, it skips creating one with a warning instead of guessing. A `--usage-external-id` that differs from the one the management role already trusts stops the run.
 >
 > **Role created by hand earlier:** if the management account already has the monitoring role (from the old manual step) and it trusts LumiTure with the same usage ExternalId, the script keeps it and checks it; a role with that name that does not match stops the run.
 >
