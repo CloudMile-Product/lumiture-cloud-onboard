@@ -845,14 +845,23 @@ verify_management_stack_ownership() {
   p_arn=$(jq -r '[.Stacks[0].Parameters[]? | select(.ParameterKey == "ThirdPartyPrincipalArn").ParameterValue] | first // empty' <<<"${stack}")
   if ! management_stack_has_kit_tags "${stack}" || [[ "${p_role}" != "${MEMBER_ROLE_NAME}" ]] \
      || [[ "${p_arn}" != "${LUMITURE_PRINCIPAL_ARN}" ]] || ! management_stack_owns_role; then
-    fail "Management usage stack ${MANAGEMENT_USAGE_STACK_NAME} exists but is not LumiTure's hosted monitoring stack for role ${MEMBER_ROLE_NAME} — refusing to touch it. Pass --management-usage-stack-name with an unused name."
+    fail "Management usage stack ${MANAGEMENT_USAGE_STACK_NAME} exists but is not LumiTure's hosted monitoring stack for role ${MEMBER_ROLE_NAME} — refusing to touch it. Pass --management-usage-stack-name with an unused name, or --no-management-usage-role to skip it."
     return 1
   fi
   compare_management_stack_template
   case "${MANAGEMENT_TEMPLATE_STATE}" in
     match) ok "  Existing management usage stack is LumiTure's (hosted template, role ${MEMBER_ROLE_NAME})" ;;
-    *) fail "Management usage stack ${MANAGEMENT_USAGE_STACK_NAME} template cannot be verified against LumiTure's hosted copy (${MANAGEMENT_TEMPLATE_STATE}) — refusing to touch it."; return 1 ;;
+    *) ok "  Existing management usage stack is LumiTure's (role ${MEMBER_ROLE_NAME}); template ${MANAGEMENT_TEMPLATE_STATE} — refreshing it from the hosted copy" ;;
   esac
+}
+
+# ExternalId currently in the role's trust for LumiTure's principal (empty if none).
+management_role_trust_eid() {
+  local trust
+  trust=$(aws iam get-role --role-name "${MEMBER_ROLE_NAME}" \
+    --query 'Role.AssumeRolePolicyDocument' --output json 2>/dev/null) || return 0
+  jq -r --arg p "${LUMITURE_PRINCIPAL_ARN}" \
+    '[.Statement[]? | select(((.Principal | objects | .AWS) // empty) == $p) | .Condition.StringEquals."sts:ExternalId" // empty] | first // empty' <<<"${trust}"
 }
 
 management_role_collision() {
@@ -892,66 +901,47 @@ ensure_management_usage_role() {
     warn "Phase 3.6 — skipping the management usage stack because the member StackSet is not CURRENT in every instance."
     return 0
   fi
-  # An existing StackSet without --usage-external-id leaves the ID unknown; never create the role with a guessed one.
-  if [[ -z "${USAGE_EXTERNAL_ID}" ]]; then
-    warn "Phase 3.6 — usage ExternalId unknown (existing StackSet); skipping the management usage stack. Re-run with --usage-external-id <the value from the run that created the StackSet> to create it."
-    MANAGEMENT_USAGE_DEFERRED=1
-    return 0
-  fi
 
   log "Phase 3.6 — Ensuring management-account monitoring stack ${MANAGEMENT_USAGE_STACK_NAME} uses LumiTure's hosted template…"
-  local stack out
-  if [[ "${DRY_RUN}" -eq 1 ]]; then
-    if stack=$(management_stack_json); then
-      verify_management_stack_ownership "${stack}" || return 0
-      run aws cloudformation update-stack --stack-name "${MANAGEMENT_USAGE_STACK_NAME}" \
-        --template-url "${STACKSET_TEMPLATE_URL}" --capabilities CAPABILITY_NAMED_IAM --region "${AWS_REGION}" \
-        --parameters "ParameterKey=RoleName,ParameterValue=${MEMBER_ROLE_NAME}" \
-          "ParameterKey=ThirdPartyPrincipalArn,ParameterValue=${LUMITURE_PRINCIPAL_ARN}" \
-          "ParameterKey=ExternalId,ParameterValue=${USAGE_EXTERNAL_ID}" \
-        --tags "Key=${MANAGEMENT_USAGE_TAG_KEY},Value=${MANAGEMENT_USAGE_TAG_VALUE}" \
-          "Key=${MANAGEMENT_USAGE_TEMPLATE_TAG_KEY},Value=${STACKSET_TEMPLATE_URL}"
-      return 0
-    elif ! grep -q 'does not exist\|Stack with id' <<<"${stack}"; then
-      fail "Could not read management usage stack ${MANAGEMENT_USAGE_STACK_NAME}: ${stack}"
-      return 0
-    elif management_role_collision; then
-      if management_role_already_trusts; then
-        log "DRY-RUN: role ${MEMBER_ROLE_NAME} already exists and trusts LumiTure with the usage ExternalId — a real run would keep it"
-      else
-        fail "IAM role ${MEMBER_ROLE_NAME} already exists but is not managed by stack ${MANAGEMENT_USAGE_STACK_NAME}; a real run would refuse to collide with it."
-      fi
-      return 0
-    fi
-    run aws cloudformation create-stack --stack-name "${MANAGEMENT_USAGE_STACK_NAME}" \
-      --template-url "${STACKSET_TEMPLATE_URL}" --capabilities CAPABILITY_NAMED_IAM --region "${AWS_REGION}" \
-      --parameters "ParameterKey=RoleName,ParameterValue=${MEMBER_ROLE_NAME}" \
-        "ParameterKey=ThirdPartyPrincipalArn,ParameterValue=${LUMITURE_PRINCIPAL_ARN}" \
-        "ParameterKey=ExternalId,ParameterValue=${USAGE_EXTERNAL_ID}" \
-      --tags "Key=${MANAGEMENT_USAGE_TAG_KEY},Value=${MANAGEMENT_USAGE_TAG_VALUE}" \
-        "Key=${MANAGEMENT_USAGE_TEMPLATE_TAG_KEY},Value=${STACKSET_TEMPLATE_URL}"
-    return 0
-  fi
+  local stack out status eid_param current_eid
+  local -a cfn_args
+  cfn_args=(--stack-name "${MANAGEMENT_USAGE_STACK_NAME}" --template-url "${STACKSET_TEMPLATE_URL}"
+    --capabilities CAPABILITY_NAMED_IAM --region "${AWS_REGION}")
 
   if stack=$(management_stack_json); then
-    MANAGEMENT_USAGE_VERIFY=1
-    local status
     status=$(jq -r '.Stacks[0].StackStatus // empty' <<<"${stack}")
     case "${status}" in
       CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE) ;;
       *_IN_PROGRESS)
         fail "Management usage stack ${MANAGEMENT_USAGE_STACK_NAME} is ${status} — another operation is running; wait for it to finish, then re-run."
-        MANAGEMENT_USAGE_VERIFY=0; return 0 ;;
+        return 0 ;;
       *)
         fail "Management usage stack ${MANAGEMENT_USAGE_STACK_NAME} is ${status:-unknown} and cannot be updated — check its events in the CloudFormation console, delete it, then re-run."
-        MANAGEMENT_USAGE_VERIFY=0; return 0 ;;
+        return 0 ;;
     esac
     verify_management_stack_ownership "${stack}" || return 0
-    if out=$(aws cloudformation update-stack --stack-name "${MANAGEMENT_USAGE_STACK_NAME}" \
-          --template-url "${STACKSET_TEMPLATE_URL}" --capabilities CAPABILITY_NAMED_IAM --region "${AWS_REGION}" \
+    current_eid=$(management_role_trust_eid)
+    if [[ -z "${USAGE_EXTERNAL_ID}" ]]; then
+      # Unknown ID (existing StackSet): keep the stack's own value, as the StackSet refresh does.
+      eid_param="ParameterKey=ExternalId,UsePreviousValue=true"
+    elif [[ "${USAGE_EXTERNAL_ID_EXPLICIT}" -eq 1 && -n "${current_eid}" && "${current_eid}" != "${USAGE_EXTERNAL_ID}" ]]; then
+      fail "Management monitoring role ${MEMBER_ROLE_NAME} already trusts LumiTure with a different usage ExternalId than --usage-external-id; refusing to replace it. Check the value, or use --no-management-usage-role."
+      return 0
+    else
+      eid_param="ParameterKey=ExternalId,ParameterValue=${USAGE_EXTERNAL_ID}"
+    fi
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+      run aws cloudformation update-stack "${cfn_args[@]}" \
+        --parameters "ParameterKey=RoleName,ParameterValue=${MEMBER_ROLE_NAME}" \
+          "ParameterKey=ThirdPartyPrincipalArn,ParameterValue=${LUMITURE_PRINCIPAL_ARN}" "${eid_param}" \
+        --tags "Key=${MANAGEMENT_USAGE_TAG_KEY},Value=${MANAGEMENT_USAGE_TAG_VALUE}" \
+          "Key=${MANAGEMENT_USAGE_TEMPLATE_TAG_KEY},Value=${STACKSET_TEMPLATE_URL}"
+      return 0
+    fi
+    MANAGEMENT_USAGE_VERIFY=1
+    if out=$(aws cloudformation update-stack "${cfn_args[@]}" \
           --parameters "ParameterKey=RoleName,ParameterValue=${MEMBER_ROLE_NAME}" \
-            "ParameterKey=ThirdPartyPrincipalArn,ParameterValue=${LUMITURE_PRINCIPAL_ARN}" \
-            "ParameterKey=ExternalId,ParameterValue=${USAGE_EXTERNAL_ID}" \
+            "ParameterKey=ThirdPartyPrincipalArn,ParameterValue=${LUMITURE_PRINCIPAL_ARN}" "${eid_param}" \
           --tags "Key=${MANAGEMENT_USAGE_TAG_KEY},Value=${MANAGEMENT_USAGE_TAG_VALUE}" \
             "Key=${MANAGEMENT_USAGE_TEMPLATE_TAG_KEY},Value=${STACKSET_TEMPLATE_URL}" 2>&1); then
       wait_management_stack update || return 0
@@ -960,35 +950,50 @@ ensure_management_usage_role() {
       ok "Management usage stack already matches (idempotent)"
     else
       fail "Management usage stack update failed: ${out}"
-      return 0
     fi
-  elif grep -q 'does not exist\|Stack with id' <<<"${stack}"; then
-    if management_role_collision; then
-      if management_role_already_trusts; then
-        ok "  Role ${MEMBER_ROLE_NAME} already exists in the management account and trusts LumiTure with the usage ExternalId — keeping it (not managed by this kit)"
-        MANAGEMENT_ROLE_ONLY=1; MANAGEMENT_USAGE_VERIFY=1
-        return 0
-      fi
-      fail "IAM role ${MEMBER_ROLE_NAME} already exists but is not managed by stack ${MANAGEMENT_USAGE_STACK_NAME} and does not trust LumiTure with the usage ExternalId; refusing to collide with it."
-      return 0
-    fi
-    if out=$(aws cloudformation create-stack --stack-name "${MANAGEMENT_USAGE_STACK_NAME}" \
-          --template-url "${STACKSET_TEMPLATE_URL}" --capabilities CAPABILITY_NAMED_IAM --region "${AWS_REGION}" \
-          --parameters "ParameterKey=RoleName,ParameterValue=${MEMBER_ROLE_NAME}" \
-            "ParameterKey=ThirdPartyPrincipalArn,ParameterValue=${LUMITURE_PRINCIPAL_ARN}" \
-            "ParameterKey=ExternalId,ParameterValue=${USAGE_EXTERNAL_ID}" \
-          --tags "Key=${MANAGEMENT_USAGE_TAG_KEY},Value=${MANAGEMENT_USAGE_TAG_VALUE}" \
-            "Key=${MANAGEMENT_USAGE_TEMPLATE_TAG_KEY},Value=${STACKSET_TEMPLATE_URL}" 2>&1); then
-      wait_management_stack create || return 0
-      ok "Management usage stack created"
-      MANAGEMENT_USAGE_VERIFY=1
-    else
-      fail "Management usage stack create failed: ${out}"
-      return 0
-    fi
-  else
+    return 0
+  fi
+
+  if ! grep -q 'does not exist\|Stack with id' <<<"${stack}"; then
     fail "Could not read management usage stack ${MANAGEMENT_USAGE_STACK_NAME}: ${stack}"
     return 0
+  fi
+  # No stack yet. An existing StackSet without --usage-external-id leaves the ID unknown; never create the role with a guessed one.
+  if [[ -z "${USAGE_EXTERNAL_ID}" ]]; then
+    warn "Phase 3.6 — usage ExternalId unknown (existing StackSet); skipping the management usage stack. Re-run with --usage-external-id <the value from the run that created the StackSet> to create it."
+    MANAGEMENT_USAGE_DEFERRED=1
+    return 0
+  fi
+  if management_role_collision; then
+    if management_role_already_trusts; then
+      ok "  Role ${MEMBER_ROLE_NAME} already exists in the management account and trusts LumiTure with the usage ExternalId — keeping it (not managed by this kit)"
+      MANAGEMENT_ROLE_ONLY=1
+      [[ "${DRY_RUN}" -eq 1 ]] || MANAGEMENT_USAGE_VERIFY=1
+      return 0
+    fi
+    fail "IAM role ${MEMBER_ROLE_NAME} already exists in the management account but is not managed by stack ${MANAGEMENT_USAGE_STACK_NAME} and does not trust LumiTure with this usage ExternalId; refusing to collide with it. Check --usage-external-id, or use --no-management-usage-role."
+    return 0
+  fi
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    run aws cloudformation create-stack "${cfn_args[@]}" \
+      --parameters "ParameterKey=RoleName,ParameterValue=${MEMBER_ROLE_NAME}" \
+        "ParameterKey=ThirdPartyPrincipalArn,ParameterValue=${LUMITURE_PRINCIPAL_ARN}" \
+        "ParameterKey=ExternalId,ParameterValue=${USAGE_EXTERNAL_ID}" \
+      --tags "Key=${MANAGEMENT_USAGE_TAG_KEY},Value=${MANAGEMENT_USAGE_TAG_VALUE}" \
+        "Key=${MANAGEMENT_USAGE_TEMPLATE_TAG_KEY},Value=${STACKSET_TEMPLATE_URL}"
+    return 0
+  fi
+  if out=$(aws cloudformation create-stack "${cfn_args[@]}" \
+        --parameters "ParameterKey=RoleName,ParameterValue=${MEMBER_ROLE_NAME}" \
+          "ParameterKey=ThirdPartyPrincipalArn,ParameterValue=${LUMITURE_PRINCIPAL_ARN}" \
+          "ParameterKey=ExternalId,ParameterValue=${USAGE_EXTERNAL_ID}" \
+        --tags "Key=${MANAGEMENT_USAGE_TAG_KEY},Value=${MANAGEMENT_USAGE_TAG_VALUE}" \
+          "Key=${MANAGEMENT_USAGE_TEMPLATE_TAG_KEY},Value=${STACKSET_TEMPLATE_URL}" 2>&1); then
+    MANAGEMENT_USAGE_VERIFY=1
+    wait_management_stack create || return 0
+    ok "Management usage stack created"
+  else
+    fail "Management usage stack create failed: ${out}"
   fi
 }
 
@@ -996,7 +1001,7 @@ discover_management_usage_role() {
   [[ "${WITH_USAGE}" -eq 1 && "${MANAGEMENT_USAGE_ROLE}" -eq 1 && "${IS_ORG}" -eq 1 ]] || return 0
   local stack status
   if stack=$(management_stack_json); then
-    status=$(jq -r '.Stacks[0].StackStatus // unknown' <<<"${stack}")
+    status=$(jq -r '.Stacks[0].StackStatus // "unknown"' <<<"${stack}")
     log "  Management usage stack ${MANAGEMENT_USAGE_STACK_NAME}: ${status} (discovery only; unchanged)"
   elif grep -q 'does not exist\|Stack with id' <<<"${stack}"; then
     log "  Management usage stack ${MANAGEMENT_USAGE_STACK_NAME}: absent (discovery only; unchanged)"
@@ -1228,8 +1233,8 @@ verify_onboarding() {
     if [[ -n "${management_stack}" ]]; then
       status=$(jq -r '.Stacks[0].StackStatus // empty' <<<"${management_stack}")
       case "${status}" in
-        CREATE_COMPLETE|UPDATE_COMPLETE) ok "  ✓ management usage stack is ${status}" ;;
-        *) fail "Management usage stack ${MANAGEMENT_USAGE_STACK_NAME} status is ${status:-unknown}, expected CREATE_COMPLETE or UPDATE_COMPLETE." ;;
+        CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE) ok "  ✓ management usage stack is ${status}" ;;
+        *) fail "Management usage stack ${MANAGEMENT_USAGE_STACK_NAME} status is ${status:-unknown}, expected CREATE_COMPLETE, UPDATE_COMPLETE or UPDATE_ROLLBACK_COMPLETE." ;;
       esac
       if management_stack_owns_role; then
         ok "  ✓ management usage stack owns role ${MEMBER_ROLE_NAME}"

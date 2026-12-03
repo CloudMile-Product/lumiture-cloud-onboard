@@ -120,6 +120,7 @@ case "${service}/${operation}" in
     fi
     ;;
   cloudformation/get-template)
+    if [[ "${AWS_SMOKE_SCENARIO:-}" == "drift" ]]; then printf '%s\n' '{"TemplateBody":"old template"}'; exit 0; fi
     printf '%s\n' "{\"TemplateBody\":\"${template}\"}"
     ;;
   cloudformation/describe-stack-resources)
@@ -133,6 +134,7 @@ case "${service}/${operation}" in
     touch "${state}/management-stack"
     ;;
   cloudformation/update-stack)
+    if [[ "${AWS_SMOKE_SCENARIO:-}" == "drift" ]]; then printf '%s\n' '{"StackId":"smoke"}'; exit 0; fi
     printf '%s\n' 'No updates are to be performed' >&2; exit 255
     ;;
   cloudformation/wait)
