@@ -18,6 +18,19 @@ out=$(run_case "${state}")
 grep -F 'Management usage stack created' <<<"${out}" >/dev/null
 grep -F 'management usage stack is CREATE_COMPLETE' <<<"${out}" >/dev/null
 grep -F -- '--template-url https://lumiture-stackset-template.s3.us-east-1.amazonaws.com/member_role_template.yaml' "${state}/commands" >/dev/null
+grep -F 'cloudformation create-stack --stack-name LumiTureMemberMonitoring-mgmt' "${state}/commands" | grep -F 'ParameterKey=ExternalId,ParameterValue=usage-id' >/dev/null
+
+wrongid=$(mktemp -d)
+if PATH="${fixture_path}" AWS_SMOKE_STATE="${wrongid}" AWS_SMOKE_USAGE_ID=other-id \
+  "${repo_root}/init.sh" --with-usage --usage-external-id usage-id >"${wrongid}/out" 2>&1; then exit 1; fi
+grep -F 'Management monitoring role ExternalId differs from the usage ExternalId' "${wrongid}/out" >/dev/null
+rm -rf "${wrongid}"
+
+rollback=$(mktemp -d)
+touch "${rollback}/management-stack"
+if AWS_SMOKE_SCENARIO=rollback run_case "${rollback}" >"${rollback}/out" 2>&1; then exit 1; fi
+grep -F 'is ROLLBACK_COMPLETE and cannot be updated' "${rollback}/out" >/dev/null
+rm -rf "${rollback}"
 
 out=$(PATH="${fixture_path}" AWS_SMOKE_STATE="${state}" AWS_SMOKE_USAGE_ID=usage-id \
   "${repo_root}/init.sh" --with-usage 2>&1)
@@ -45,6 +58,7 @@ noid=$(mktemp -d)
 touch "${noid}/stackset" "${noid}/instances"
 PATH="${fixture_path}" AWS_SMOKE_STATE="${noid}" "${repo_root}/init.sh" --with-usage >"${noid}/out" 2>&1 || true
 grep -F 'usage ExternalId unknown (existing StackSet); skipping the management usage stack' "${noid}/out" >/dev/null
+grep -F 'Management-account usage role NOT checked or created' "${noid}/out" >/dev/null
 if grep -F 'cloudformation create-stack ' "${noid}/commands" >/dev/null; then exit 1; fi
 rm -rf "${noid}"
 
