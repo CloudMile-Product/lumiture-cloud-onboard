@@ -807,7 +807,7 @@ emit_form_values() {
 # Prints only the API's structured error fields; the raw body is never echoed.
 api_error_summary() {
   local summary
-  summary=$(jq -r '[.message?, .data.code?, (.data.detail.error_code? // [] | .[])] | map(select(. != null and . != "")) | join(" / ")' <<<"${HTTP_BODY}" 2>/dev/null || true)
+  summary=$(jq -r '[.message?, .data.code?, (.data.detail.errorCode? // .data.detail.error_code? // [] | .[])] | map(select(. != null and . != "")) | join(" / ")' <<<"${HTTP_BODY}" 2>/dev/null || true)
   [[ -n "${summary}" ]] && err "  API said: ${summary}"
   return 0
 }
@@ -852,7 +852,7 @@ submit_to_lumiture() {
       break
     fi
     if [[ "${HTTP_STATUS}" -eq 403 && "${attempt}" -lt 6 ]] \
-       && jq -e '(.data.detail.error_code // []) | index("PERMISSION_DENIED")' <<<"${HTTP_BODY}" >/dev/null 2>&1; then
+       && jq -e '(.data.detail.errorCode // .data.detail.error_code // []) | index("PERMISSION_DENIED")' <<<"${HTTP_BODY}" >/dev/null 2>&1; then
       warn "  permission check not passing yet (likely IAM propagation) — retrying in 15s (${attempt}/6)…"
       sleep 15
       continue
