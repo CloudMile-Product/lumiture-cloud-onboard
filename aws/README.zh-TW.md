@@ -88,7 +88,7 @@ Rightsizing／用量資料需要在每個涵蓋帳號部署一組唯讀監控角
 1. 啟用 Organization 的 **CloudFormation StackSets 信任存取**（一次性、全組織生效——此為預設不開啟、需明確選配的原因）。
 2. 以 **LumiTure 託管的範本 URL** 建立 StackSet——LumiTure 會逐位元組比對部署範本與託管副本，故腳本一律用 `--template-url`，絕不用本地檔案。
 3. 部署 stack instances 至組織根（或以 `--ou-ids` 縮小範圍），等待完成；**所有** instance 都必須為 `CURRENT`，否則整體失敗——LumiTure 要全部 `CURRENT` 才開始收用量資料。
-4. 以同一個託管範本 URL 在管理帳號建立 kit 擁有、名為 `LumiTureMemberMonitoring-mgmt` 的一般 stack；AWS 不會把 service-managed StackSet 部署到付款帳號本身，如要略過請用 `--no-management-usage-role`（wrapper：`NO_MANAGEMENT_USAGE_ROLE=1`）。
+4. 以同一個託管範本 URL 在管理帳號建立 kit 擁有、名為 `LumiTureMemberMonitoring-mgmt` 的一般 stack（可用 `--management-usage-stack-name` 更改）；AWS 不會把 service-managed StackSet 部署到付款帳號本身，如要略過請用 `--no-management-usage-role`（wrapper：`NO_MANAGEMENT_USAGE_ROLE=1`）。
 5. 於帳單整合成功後送出 `stackset_name`／`role_name`／用量 `external_id`——用量的 ExternalId 與帳單的**是兩個不同的值**。
 
 帳單必須先接通；用量可日後再由[用量精靈](https://app.lumiture.ai/authorization/usage-integration/aws)補做。

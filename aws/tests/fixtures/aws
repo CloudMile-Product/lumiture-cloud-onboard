@@ -60,7 +60,9 @@ case "${service}/${operation}" in
   iam/get-role)
     role=$(value_after --role-name "$@" || true)
     if [[ "${role}" == "${member_role}" ]]; then
-      if [[ -e "${state}/management-stack" || "${AWS_SMOKE_SCENARIO:-}" == "manual-role" ]]; then
+      if [[ "${AWS_SMOKE_SCENARIO:-}" == "no-eid" ]]; then
+        printf '%s\n' "{\"Statement\":[{\"Principal\":{\"AWS\":\"${principal}\"}}]}"
+      elif [[ -e "${state}/management-stack" || "${AWS_SMOKE_SCENARIO:-}" == "manual-role" ]]; then
         printf '%s\n' "{\"Statement\":[{\"Principal\":{\"AWS\":\"${principal}\"},\"Condition\":{\"StringEquals\":{\"sts:ExternalId\":\"${AWS_SMOKE_USAGE_ID:-usage-id}\"}}}]}"
       elif [[ "${AWS_SMOKE_SCENARIO:-}" == "role-collision" ]]; then
         printf '%s\n' '{"Role":{}}'

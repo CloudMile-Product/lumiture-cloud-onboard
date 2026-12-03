@@ -22,6 +22,8 @@
 #   WITH_USAGE=1   ALSO deploy the member-account monitoring StackSet
 #                  (default: skipped — it touches every member account and
 #                  enables org-wide StackSets trusted access)
+#   USAGE_EXTERNAL_ID=<id>  with WITH_USAGE=1, the usage ExternalId from the run
+#                  that created an existing StackSet (passed as --usage-external-id)
 #   NO_MANAGEMENT_USAGE_ROLE=1  with WITH_USAGE=1, skip the normal monitoring
 #                  stack in the management account
 
@@ -67,7 +69,11 @@ echo "    2. Create the LumiTure IAM policy (billing-export management, writes l
 echo "       the two dedicated lumiture-* buckets) and the cross-account role (+ ExternalId)"
 STEP=3
 if [[ "${WITH_USAGE:-0}" == "1" ]]; then
-  echo "    ${STEP}. Deploy monitoring roles to member accounts and the management account (WITH_USAGE=1)"
+  if [[ "${NO_MANAGEMENT_USAGE_ROLE:-0}" == "1" ]]; then
+    echo "    ${STEP}. Deploy monitoring roles to member accounts (WITH_USAGE=1; management account skipped)"
+  else
+    echo "    ${STEP}. Deploy monitoring roles to member accounts and the management account (WITH_USAGE=1)"
+  fi
   STEP=4
 fi
 if [[ -n "${LUMITURE_JWT}" ]]; then
@@ -94,6 +100,7 @@ ARGS=()
 # Usage StackSet is opt-in (org-wide footprint); env opt-in.
 [[ "${WITH_USAGE:-0}" == "1" ]] && ARGS+=( --with-usage )
 [[ "${NO_MANAGEMENT_USAGE_ROLE:-0}" == "1" ]] && ARGS+=( --no-management-usage-role )
+[[ -n "${USAGE_EXTERNAL_ID:-}" ]] && ARGS+=( --usage-external-id "${USAGE_EXTERNAL_ID}" )
 
 # Guard the empty-array case — "${ARGS[@]}" under `set -u` is an unbound-variable
 # error on bash < 4.4 (e.g. macOS's stock 3.2), which is the 0-arg default path.

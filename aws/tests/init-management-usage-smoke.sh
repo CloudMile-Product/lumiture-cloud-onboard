@@ -39,23 +39,38 @@ grep -F 'Management usage stack already matches (idempotent)' <<<"${out}" >/dev/
 grep -F 'cloudformation update-stack' "${state}/commands" | grep -F 'ParameterKey=ExternalId,UsePreviousValue=true' >/dev/null
 if grep -F 'NOT checked or created' <<<"${out}" >/dev/null; then exit 1; fi
 
-# Discover-only with the stack present must not crash.
+# Discover-only and dry-run with the stack present must not crash or write.
+: > "${state}/commands"
 out=$(PATH="${fixture_path}" AWS_SMOKE_STATE="${state}" "${repo_root}/init.sh" --with-usage --discover-only 2>&1)
 grep -F 'Management usage stack LumiTureMemberMonitoring-mgmt: CREATE_COMPLETE (discovery only; unchanged)' <<<"${out}" >/dev/null
+if grep -E ' (create|update|put|attach|activate|delete)-' "${state}/commands" >/dev/null; then exit 1; fi
+: > "${state}/commands"
+out=$(run_case "${state}" --dry-run)
+grep -F 'DRY-RUN: aws cloudformation update-stack --stack-name LumiTureMemberMonitoring-mgmt' <<<"${out}" >/dev/null
+if grep -E ' (create|update|put|attach|activate|delete)-' "${state}/commands" >/dev/null; then exit 1; fi
 
 # An explicit ID that differs from the live role trust is refused.
-conflict=$(mktemp -d); cp -R "${state}/." "${conflict}/"
+conflict=$(mktemp -d); cp -R "${state}/." "${conflict}/"; : > "${conflict}/commands"
 if PATH="${fixture_path}" AWS_SMOKE_STATE="${conflict}" AWS_SMOKE_USAGE_ID=usage-id \
   "${repo_root}/init.sh" --with-usage --usage-external-id typo-id >"${conflict}/out" 2>&1; then exit 1; fi
 grep -F 'already trusts LumiTure with a different usage ExternalId' "${conflict}/out" >/dev/null
+if grep -F 'update-stack' "${conflict}/commands" >/dev/null; then exit 1; fi
 rm -rf "${conflict}"
 
-# Hosted template changed: the kit stack is refreshed.
+# A live trust with no ExternalId fails even when the expected ID is unknown.
+noeid=$(mktemp -d); cp -R "${state}/." "${noeid}/"
+if PATH="${fixture_path}" AWS_SMOKE_STATE="${noeid}" AWS_SMOKE_SCENARIO=no-eid \
+  "${repo_root}/init.sh" --with-usage >"${noeid}/out" 2>&1; then exit 1; fi
+grep -F 'trusts LumiTure without an ExternalId condition' "${noeid}/out" >/dev/null
+rm -rf "${noeid}"
+
+# Hosted template changed: the kit stack is refreshed, and update keeps existing tags.
 drift=$(mktemp -d); cp -R "${state}/." "${drift}/"; : > "${drift}/commands"
 out=$(AWS_SMOKE_SCENARIO=drift run_case "${drift}")
 grep -F 'refreshing it from the hosted copy' <<<"${out}" >/dev/null
 grep -F 'Management usage stack updated' <<<"${out}" >/dev/null
 grep -F 'cloudformation update-stack --stack-name LumiTureMemberMonitoring-mgmt' "${drift}/commands" >/dev/null
+if grep -F 'update-stack' "${drift}/commands" | grep -F -- '--tags' >/dev/null; then exit 1; fi
 rm -rf "${drift}"
 
 foreign=$(mktemp -d)
@@ -78,7 +93,7 @@ rm -rf "${unknown}"
 
 noid=$(mktemp -d)
 touch "${noid}/stackset" "${noid}/instances"
-PATH="${fixture_path}" AWS_SMOKE_STATE="${noid}" "${repo_root}/init.sh" --with-usage >"${noid}/out" 2>&1 || true
+if PATH="${fixture_path}" AWS_SMOKE_STATE="${noid}" "${repo_root}/init.sh" --with-usage >"${noid}/out" 2>&1; then :; else exit 1; fi
 grep -F 'usage ExternalId unknown (existing StackSet); skipping the management usage stack' "${noid}/out" >/dev/null
 grep -F 'Management-account usage role NOT checked or created' "${noid}/out" >/dev/null
 if grep -F 'cloudformation create-stack ' "${noid}/commands" >/dev/null; then exit 1; fi
