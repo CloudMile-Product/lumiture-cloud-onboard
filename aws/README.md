@@ -78,7 +78,7 @@ Rightsizing/usage data needs a read-only monitoring role in every covered accoun
 1. Enables **CloudFormation StackSets trusted access** on the Organization (one-time, org-wide — the reason this is opt-in rather than default)
 2. Creates the StackSet **from LumiTure's hosted template URL** — LumiTure byte-compares the deployed template against its hosted copy, so the script never uses a local file
 3. Deploys stack instances to the org root (or `--ou-ids` to narrow), waits, and fails the run unless **every** instance is `CURRENT` — LumiTure only starts collecting usage once all of them are
-4. Creates a normal, kit-owned stack named `LumiTureMemberMonitoring-mgmt` in the management account from that same hosted URL, because AWS excludes the payer account from service-managed StackSets; use `--no-management-usage-role` (or wrapper `NO_MANAGEMENT_USAGE_ROLE=1`) to opt out
+4. Creates a normal, kit-owned stack named `LumiTureMemberMonitoring-mgmt` (`--management-usage-stack-name` to change it) in the management account from that same hosted URL, because AWS excludes the payer account from service-managed StackSets; use `--no-management-usage-role` (or wrapper `NO_MANAGEMENT_USAGE_ROLE=1`) to opt out
 5. Submits `stackset_name` / `role_name` / usage `external_id` after the billing integration succeeds — the usage ExternalId is a **separate value** from the billing one
 
 Billing must connect first; usage can always be added later from the [usage wizard](https://app.lumiture.ai/authorization/usage-integration/aws).

@@ -851,15 +851,16 @@ verify_management_stack_ownership() {
   compare_management_stack_template
   case "${MANAGEMENT_TEMPLATE_STATE}" in
     match) ok "  Existing management usage stack is LumiTure's (hosted template, role ${MEMBER_ROLE_NAME})" ;;
-    *) ok "  Existing management usage stack is LumiTure's (role ${MEMBER_ROLE_NAME}); template ${MANAGEMENT_TEMPLATE_STATE} — refreshing it from the hosted copy" ;;
+    differs) ok "  Existing management usage stack is LumiTure's (role ${MEMBER_ROLE_NAME}); template differs — refreshing it from the hosted copy" ;;
+    *) warn "  Existing management usage stack is LumiTure's (role ${MEMBER_ROLE_NAME}); template could not be compared (${MANAGEMENT_TEMPLATE_STATE}) — updating from the hosted copy anyway" ;;
   esac
 }
 
-# ExternalId currently in the role's trust for LumiTure's principal (empty if none).
+# ExternalId currently in the role's trust for LumiTure's principal (empty if none); non-zero if unreadable.
 management_role_trust_eid() {
   local trust
   trust=$(aws iam get-role --role-name "${MEMBER_ROLE_NAME}" \
-    --query 'Role.AssumeRolePolicyDocument' --output json 2>/dev/null) || return 0
+    --query 'Role.AssumeRolePolicyDocument' --output json 2>/dev/null) || return 1
   jq -r --arg p "${LUMITURE_PRINCIPAL_ARN}" \
     '[.Statement[]? | select(((.Principal | objects | .AWS) // empty) == $p) | .Condition.StringEquals."sts:ExternalId" // empty] | first // empty' <<<"${trust}"
 }
@@ -898,7 +899,7 @@ ensure_management_usage_role() {
   MANAGEMENT_ROLE_ONLY=0
   [[ "${WITH_USAGE}" -eq 1 && "${MANAGEMENT_USAGE_ROLE}" -eq 1 && "${IS_ORG}" -eq 1 ]] || return 0
   if [[ "${USAGE_DEPLOYED:-0}" -ne 1 && "${DRY_RUN}" -eq 0 ]]; then
-    warn "Phase 3.6 — skipping the management usage stack because the member StackSet is not CURRENT in every instance."
+    warn "Phase 3.6 — skipping the management usage stack because the member StackSet step did not complete (see the problems above)."
     return 0
   fi
 
@@ -920,7 +921,10 @@ ensure_management_usage_role() {
         return 0 ;;
     esac
     verify_management_stack_ownership "${stack}" || return 0
-    current_eid=$(management_role_trust_eid)
+    if ! current_eid=$(management_role_trust_eid) && [[ "${USAGE_EXTERNAL_ID_EXPLICIT}" -eq 1 ]]; then
+      fail "Could not read the trust of management monitoring role ${MEMBER_ROLE_NAME} to compare it with --usage-external-id; refusing to update the stack. Re-run when the role is readable."
+      return 0
+    fi
     if [[ -z "${USAGE_EXTERNAL_ID}" ]]; then
       # Unknown ID (existing StackSet): keep the stack's own value, as the StackSet refresh does.
       eid_param="ParameterKey=ExternalId,UsePreviousValue=true"
@@ -933,17 +937,13 @@ ensure_management_usage_role() {
     if [[ "${DRY_RUN}" -eq 1 ]]; then
       run aws cloudformation update-stack "${cfn_args[@]}" \
         --parameters "ParameterKey=RoleName,ParameterValue=${MEMBER_ROLE_NAME}" \
-          "ParameterKey=ThirdPartyPrincipalArn,ParameterValue=${LUMITURE_PRINCIPAL_ARN}" "${eid_param}" \
-        --tags "Key=${MANAGEMENT_USAGE_TAG_KEY},Value=${MANAGEMENT_USAGE_TAG_VALUE}" \
-          "Key=${MANAGEMENT_USAGE_TEMPLATE_TAG_KEY},Value=${STACKSET_TEMPLATE_URL}"
+          "ParameterKey=ThirdPartyPrincipalArn,ParameterValue=${LUMITURE_PRINCIPAL_ARN}" "${eid_param}"
       return 0
     fi
     MANAGEMENT_USAGE_VERIFY=1
     if out=$(aws cloudformation update-stack "${cfn_args[@]}" \
           --parameters "ParameterKey=RoleName,ParameterValue=${MEMBER_ROLE_NAME}" \
-            "ParameterKey=ThirdPartyPrincipalArn,ParameterValue=${LUMITURE_PRINCIPAL_ARN}" "${eid_param}" \
-          --tags "Key=${MANAGEMENT_USAGE_TAG_KEY},Value=${MANAGEMENT_USAGE_TAG_VALUE}" \
-            "Key=${MANAGEMENT_USAGE_TEMPLATE_TAG_KEY},Value=${STACKSET_TEMPLATE_URL}" 2>&1); then
+            "ParameterKey=ThirdPartyPrincipalArn,ParameterValue=${LUMITURE_PRINCIPAL_ARN}" "${eid_param}" 2>&1); then
       wait_management_stack update || return 0
       ok "Management usage stack updated"
     elif grep -q 'No updates are to be performed' <<<"${out}"; then
@@ -1253,7 +1253,9 @@ verify_onboarding() {
       else
         fail "Management monitoring role ${MEMBER_ROLE_NAME} does not trust ${LUMITURE_PRINCIPAL_ARN}."
       fi
-      if [[ -n "${USAGE_EXTERNAL_ID}" ]]; then
+      if [[ -z "${management_eid}" ]]; then
+        fail "Management monitoring role ${MEMBER_ROLE_NAME} trusts LumiTure without an ExternalId condition — LumiTure cannot assume it. Delete the stack and re-run with --usage-external-id."
+      elif [[ -n "${USAGE_EXTERNAL_ID}" ]]; then
         if [[ "${management_eid}" == "${USAGE_EXTERNAL_ID}" ]]; then
           ok "  ✓ management monitoring role carries the usage ExternalId"
         else
