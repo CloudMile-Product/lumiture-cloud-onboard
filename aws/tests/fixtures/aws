@@ -113,7 +113,8 @@ case "${service}/${operation}" in
     if [[ "${AWS_SMOKE_SCENARIO:-}" == "foreign-stack" ]]; then
       printf '%s\n' '{"Stacks":[{"StackStatus":"CREATE_COMPLETE","Parameters":[],"Tags":[]}]}'
     elif [[ -e "${state}/management-stack" || "${AWS_SMOKE_SCENARIO:-}" == "unknown-external" ]]; then
-      printf '%s\n' "{\"Stacks\":[{\"StackStatus\":\"CREATE_COMPLETE\",\"Parameters\":[{\"ParameterKey\":\"RoleName\",\"ParameterValue\":\"${member_role}\"},{\"ParameterKey\":\"ThirdPartyPrincipalArn\",\"ParameterValue\":\"${principal}\"}],\"Tags\":[{\"Key\":\"LumiTureManaged\",\"Value\":\"usage-monitoring-role\"},{\"Key\":\"LumiTureTemplateUrl\",\"Value\":\"https://lumiture-stackset-template.s3.us-east-1.amazonaws.com/member_role_template.yaml\"}]}]}"
+      status=CREATE_COMPLETE; [[ "${AWS_SMOKE_SCENARIO:-}" == "rollback" ]] && status=ROLLBACK_COMPLETE
+      printf '%s\n' "{\"Stacks\":[{\"StackStatus\":\"${status}\",\"Parameters\":[{\"ParameterKey\":\"RoleName\",\"ParameterValue\":\"${member_role}\"},{\"ParameterKey\":\"ThirdPartyPrincipalArn\",\"ParameterValue\":\"${principal}\"}],\"Tags\":[{\"Key\":\"LumiTureManaged\",\"Value\":\"usage-monitoring-role\"},{\"Key\":\"LumiTureTemplateUrl\",\"Value\":\"https://lumiture-stackset-template.s3.us-east-1.amazonaws.com/member_role_template.yaml\"}]}]}"
     else
       printf '%s\n' 'Stack with id does not exist' >&2; exit 255
     fi

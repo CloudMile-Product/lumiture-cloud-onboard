@@ -117,6 +117,8 @@ aws cloudformation delete-stack-instances --region us-east-1 \
   --deployment-targets OrganizationalUnitIds=<OU_OR_ROOT_ID> --no-retain-stacks
 # wait until the operation finishes, then:
 aws cloudformation delete-stack-set --region us-east-1 --stack-set-name <STACKSET_NAME>
+# the management-account monitoring stack (default name; use yours if you passed --management-usage-stack-name):
+aws cloudformation delete-stack --region us-east-1 --stack-name LumiTureMemberMonitoring-mgmt
 # optional — only if nothing else in your Organization uses service-managed StackSets:
 aws cloudformation deactivate-organizations-access --region us-east-1
 ```

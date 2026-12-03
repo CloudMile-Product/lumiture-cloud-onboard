@@ -884,6 +884,7 @@ wait_management_stack() {
 }
 
 ensure_management_usage_role() {
+  MANAGEMENT_USAGE_DEFERRED=0
   MANAGEMENT_USAGE_VERIFY=0
   MANAGEMENT_ROLE_ONLY=0
   [[ "${WITH_USAGE}" -eq 1 && "${MANAGEMENT_USAGE_ROLE}" -eq 1 && "${IS_ORG}" -eq 1 ]] || return 0
@@ -894,6 +895,7 @@ ensure_management_usage_role() {
   # An existing StackSet without --usage-external-id leaves the ID unknown; never create the role with a guessed one.
   if [[ -z "${USAGE_EXTERNAL_ID}" ]]; then
     warn "Phase 3.6 — usage ExternalId unknown (existing StackSet); skipping the management usage stack. Re-run with --usage-external-id <the value from the run that created the StackSet> to create it."
+    MANAGEMENT_USAGE_DEFERRED=1
     return 0
   fi
 
@@ -933,6 +935,17 @@ ensure_management_usage_role() {
 
   if stack=$(management_stack_json); then
     MANAGEMENT_USAGE_VERIFY=1
+    local status
+    status=$(jq -r '.Stacks[0].StackStatus // empty' <<<"${stack}")
+    case "${status}" in
+      CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE) ;;
+      *_IN_PROGRESS)
+        fail "Management usage stack ${MANAGEMENT_USAGE_STACK_NAME} is ${status} — another operation is running; wait for it to finish, then re-run."
+        MANAGEMENT_USAGE_VERIFY=0; return 0 ;;
+      *)
+        fail "Management usage stack ${MANAGEMENT_USAGE_STACK_NAME} is ${status:-unknown} and cannot be updated — check its events in the CloudFormation console, delete it, then re-run."
+        MANAGEMENT_USAGE_VERIFY=0; return 0 ;;
+    esac
     verify_management_stack_ownership "${stack}" || return 0
     if out=$(aws cloudformation update-stack --stack-name "${MANAGEMENT_USAGE_STACK_NAME}" \
           --template-url "${STACKSET_TEMPLATE_URL}" --capabilities CAPABILITY_NAMED_IAM --region "${AWS_REGION}" \
@@ -1297,6 +1310,9 @@ main() {
     for f in "${FAILURES[@]}"; do err "  • ${f}"; done
     err "Fix the above and re-run. LumiTure cannot connect until every item is resolved."
     exit 1
+  fi
+  if [[ "${MANAGEMENT_USAGE_DEFERRED:-0}" -eq 1 ]]; then
+    warn "Management-account usage role NOT checked or created (usage ExternalId unknown) — EC2 in this payer account may have no usage data until you re-run with --usage-external-id."
   fi
   ok "AWS onboarding complete — structure verified. After submitting, LumiTure provisions the exports; first cost data lands in ~24h (current billing month to date; no prior-month history)."
 }
