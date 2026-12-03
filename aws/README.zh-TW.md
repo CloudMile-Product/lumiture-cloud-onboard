@@ -71,11 +71,11 @@
 
 ## 腳本執行內容
 
-1. **管理帳號檢查**：成員帳號直接拒絕；獨立帳號放行（略過用量 StackSet）。
+1. **管理帳號檢查**：成員帳號直接拒絕；獨立帳號放行（略過用量）。
 2. **配額檢查**：計算既有 CUR／FOCUS 匯出數（上限 5／2），不足時提前失敗，而非留給 LumiTure 的配額檢查晚點才報錯。
 3. 建立客戶管理政策——**內容與 LumiTure 驗證文件完全一致**；偵測到舊版本漂移時就地更新（新增預設版本）。
 4. 建立跨帳號角色（信任 LumiTure 帳號＋ExternalId、無 MFA 條件）並附掛政策；重跑時**沿用既有 ExternalId**（已送出的表單值不失效）。
-5. **（選配，`--with-usage`）** 部署成員帳號監控 StackSet——見[用量整合（選配）](#用量整合選配)。
+5. **（選配，`--with-usage`）** 部署成員帳號監控 StackSet 與管理帳號監控 stack——見[用量整合（選配）](#用量整合選配)。
 6. **Phase 5 結構自檢**：回讀實際狀態——信任主體與 ExternalId、政策已附掛、政策文件與預期完全相等（即 LumiTure 權限檢查的同一種比對）。
 7. 輸出表單值（或以 `--lumiture-jwt` 自動送出：權限檢查 → 整合 → 用量）。
 
@@ -83,12 +83,13 @@
 
 ## 用量整合（選配）
 
-Rightsizing／用量資料需要於**每個成員帳號**部署一組唯讀監控角色，透過 LumiTure 的 CloudFormation **StackSet**（service-managed，自動涵蓋新帳號）完成。`--with-usage`（wrapper 用 `WITH_USAGE=1`）自動化以下步驟：
+Rightsizing／用量資料需要在每個涵蓋帳號部署一組唯讀監控角色。`--with-usage`（wrapper 用 `WITH_USAGE=1`）自動化以下步驟：
 
 1. 啟用 Organization 的 **CloudFormation StackSets 信任存取**（一次性、全組織生效——此為預設不開啟、需明確選配的原因）。
 2. 以 **LumiTure 託管的範本 URL** 建立 StackSet——LumiTure 會逐位元組比對部署範本與託管副本，故腳本一律用 `--template-url`，絕不用本地檔案。
 3. 部署 stack instances 至組織根（或以 `--ou-ids` 縮小範圍），等待完成；**所有** instance 都必須為 `CURRENT`，否則整體失敗——LumiTure 要全部 `CURRENT` 才開始收用量資料。
-4. 於帳單整合成功後送出 `stackset_name`／`role_name`／用量 `external_id`——用量的 ExternalId 與帳單的**是兩個不同的值**。
+4. 以同一個託管範本 URL 在管理帳號建立 kit 擁有、名為 `LumiTureMemberMonitoring-mgmt` 的一般 stack；AWS 不會把 service-managed StackSet 部署到付款帳號本身，如要略過請用 `--no-management-usage-role`（wrapper：`NO_MANAGEMENT_USAGE_ROLE=1`）。
+5. 於帳單整合成功後送出 `stackset_name`／`role_name`／用量 `external_id`——用量的 ExternalId 與帳單的**是兩個不同的值**。
 
 帳單必須先接通；用量可日後再由[用量精靈](https://app.lumiture.ai/authorization/usage-integration/aws)補做。
 
@@ -96,7 +97,11 @@ Rightsizing／用量資料需要於**每個成員帳號**部署一組唯讀監�
 >
 > **重跑且 StackSet 已存在時**：ExternalId 參數為 NoEcho（寫入後讀不回來），腳本因此不輸出、也不送出用量表單值。若用量已接通則無須處理；否則請以 `--usage-external-id` 帶入**建立當次**的值。若 LumiTure 之後更新過託管範本，重跑會就地更新 StackSet（參數含 ExternalId 皆保留），成員帳號角色隨之取得新權限。腳本只會動屬於 LumiTure 的既有 StackSet（service-managed、LumiTure principal、預期的角色名稱），其他情況一律停止。
 
-> **付款帳號內的 EC2 不會自動涵蓋。** AWS 不會把 service-managed StackSet 部署到管理帳號本身，所以**跑在付款帳號裡的 EC2** 沒有用量資料；如需涵蓋，請在管理帳號以一般 stack 部署同一份 LumiTure 託管範本（上述 `--template-url`），`RoleName` 與用量 `ExternalId` 須相同。
+> **付款帳號會自動涵蓋。** AWS 不會把 service-managed StackSet 部署到管理帳號本身，因此本 kit 會額外建立管理帳號的一般 stack；只有要略過時才使用 `--no-management-usage-role`（wrapper：`NO_MANAGEMENT_USAGE_ROLE=1`）。
+>
+> **StackSet 已存在、但不知道用量 ExternalId 時：**管理帳號的 stack 必須與 StackSet 使用同一個用量 ExternalId，所以重跑時若未帶 `--usage-external-id`，腳本會警告並略過，而不是自行猜一個值。
+>
+> **先前手動建立的角色：**若管理帳號已有監控角色（依舊版說明手動建立），且以相同的用量 ExternalId 信任 LumiTure，腳本會保留並檢查它；同名但不符合的角色則會讓執行停止。
 >
 > **經銷商（AWS Partner）代為出帳的帳號無法介接。** 這類帳號是經銷商 Organization 的成員帳號，合併帳單在經銷商的付款帳號，本腳本會拒絕執行。請聯絡 LumiTure 窗口。
 

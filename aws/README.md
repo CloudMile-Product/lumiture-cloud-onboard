@@ -47,11 +47,11 @@ Every argument defaults correctly for production: **role** = `LumiTureIntegratio
 
 ## What it does
 
-1. **Management-account gate:** refuses member accounts (see [Try it](#try-it)); standalone accounts pass with the usage StackSet skipped
+1. **Management-account gate:** refuses member accounts (see [Try it](#try-it)); standalone accounts pass with usage skipped
 2. **Quota headroom:** AWS caps an account at 5 CUR / 2 FOCUS billing exports and LumiTure adds one of each — the script counts existing exports and fails early instead of letting LumiTure's quota check fail later
 3. Creates the customer-managed policy — the **exact document LumiTure validates** (strict equality; the script never "improves" it) — and updates it in place if a previous version drifted
 4. Creates the cross-account role trusting `arn:aws:iam::536697256548:root` (LumiTure's account — public by design, like the GCP service-account email) with your **ExternalId**, no MFA condition, and attaches the policy
-5. **(opt-in, `--with-usage`)** Deploys LumiTure's member-account monitoring StackSet — see [Usage integration](#usage-integration-optional)
+5. **(opt-in, `--with-usage`)** Deploys LumiTure's member-account monitoring StackSet plus its management-account monitoring stack — see [Usage integration](#usage-integration-optional)
 6. **Verifies the result (Phase 5)** by reading the live state back: trust principal + ExternalId, policy attached, policy document strictly equal to the expected one. See [Failures are fatal](#failures-are-fatal)
 7. Prints the form values (or auto-submits with `--lumiture-jwt`: permission check → integrate → usage)
 
@@ -73,12 +73,13 @@ The policy is scoped for one job: managing the billing-data pipeline.
 
 ## Usage integration (optional)
 
-Rightsizing/usage data needs a read-only monitoring role in **every member account**, deployed via LumiTure's CloudFormation **StackSet** (service-managed, auto-deploys to new accounts). `--with-usage` (or `WITH_USAGE=1` for the wrapper) automates it:
+Rightsizing/usage data needs a read-only monitoring role in every covered account. `--with-usage` (or `WITH_USAGE=1` for the wrapper) automates it:
 
 1. Enables **CloudFormation StackSets trusted access** on the Organization (one-time, org-wide — the reason this is opt-in rather than default)
 2. Creates the StackSet **from LumiTure's hosted template URL** — LumiTure byte-compares the deployed template against its hosted copy, so the script never uses a local file
 3. Deploys stack instances to the org root (or `--ou-ids` to narrow), waits, and fails the run unless **every** instance is `CURRENT` — LumiTure only starts collecting usage once all of them are
-4. Submits `stackset_name` / `role_name` / usage `external_id` after the billing integration succeeds — the usage ExternalId is a **separate value** from the billing one
+4. Creates a normal, kit-owned stack named `LumiTureMemberMonitoring-mgmt` in the management account from that same hosted URL, because AWS excludes the payer account from service-managed StackSets; use `--no-management-usage-role` (or wrapper `NO_MANAGEMENT_USAGE_ROLE=1`) to opt out
+5. Submits `stackset_name` / `role_name` / usage `external_id` after the billing integration succeeds — the usage ExternalId is a **separate value** from the billing one
 
 Billing must connect first; usage can always be added later from the [usage wizard](https://app.lumiture.ai/authorization/usage-integration/aws).
 
@@ -86,7 +87,11 @@ Billing must connect first; usage can always be added later from the [usage wiza
 >
 > **Re-running with an existing StackSet:** the ExternalId parameter is write-only (NoEcho) — the script can't read it back, so it skips emitting and submitting usage values. If usage is already connected there's nothing to do; otherwise pass `--usage-external-id` with the value from the run that created the StackSet. If LumiTure has updated its hosted template since then, the re-run updates the StackSet in place (parameters, including the ExternalId, are kept), so member roles pick up the new permissions. It only touches an existing StackSet that is LumiTure's (service-managed, LumiTure's principal, the expected role name); anything else stops the run.
 
-> **Payer-account EC2 is not covered automatically.** AWS never deploys a service-managed StackSet to the management account itself, so EC2 running *in the payer account* has no usage data unless you also create the monitoring role there by hand: deploy LumiTure's hosted template (the `--template-url` above) as a normal stack in the management account, with the same `RoleName` and usage `ExternalId`.
+> **Management-account coverage is automatic.** AWS never deploys a service-managed StackSet to the payer account itself, so this kit also creates the normal management-account stack; opt out only with `--no-management-usage-role` (or `NO_MANAGEMENT_USAGE_ROLE=1` in the wrapper).
+>
+> **Existing StackSet, unknown ExternalId:** the management-account stack must use the same usage ExternalId as the StackSet, so a re-run without `--usage-external-id` skips it with a warning instead of guessing.
+>
+> **Role created by hand earlier:** if the management account already has the monitoring role (from the old manual step) and it trusts LumiTure with the same usage ExternalId, the script keeps it and checks it; a role with that name that does not match stops the run.
 >
 > **Reseller-billed accounts cannot onboard.** If your AWS bill comes from a reseller (AWS Partner), your account is a member of the reseller's Organization and the consolidated bill lives in their payer account — this kit refuses to run there. Contact your LumiTure rep.
 
