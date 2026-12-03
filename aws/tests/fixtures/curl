@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Offline hosted-template fixture for the AWS usage smoke test.
+set -euo pipefail
+
+outfile=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o) outfile="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [[ -n "${outfile}" ]]; then
+  printf '%s' 'template' > "${outfile}"
+else
+  printf '%s' 'template'
+fi

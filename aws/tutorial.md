@@ -34,7 +34,7 @@ aws sts get-caller-identity
 aws organizations describe-organization --query 'Organization.{Id:Id, ManagementAccount:MasterAccountId}'
 ```
 
-`ManagementAccount` must equal your `Account` from the first command. (An `AWSOrganizationsNotInUseException` is fine too — a standalone account onboards normally, minus the usage StackSet.)
+`ManagementAccount` must equal your `Account` from the first command. (An `AWSOrganizationsNotInUseException` is fine too — a standalone account onboards normally, minus usage.)
 
 ## Step 1 — Run it
 
@@ -65,7 +65,7 @@ What the script does:
 
 You'll see ✅ checkmarks as each step succeeds.
 
-> **Want usage/rightsizing data too?** Run with `WITH_USAGE=1 bash onboard-wrapper.sh` — it additionally deploys LumiTure's member-account monitoring StackSet (a read-only role in every member account). This is opt-in because it enables **org-wide CloudFormation StackSets trusted access** and touches every member account. See [Usage integration](README.md#usage-integration-optional) before enabling.
+> **Want usage/rightsizing data too?** Run with `WITH_USAGE=1 bash onboard-wrapper.sh` — it deploys LumiTure's member-account monitoring StackSet and a normal monitoring stack in the payer account (read-only roles). This is opt-in because it enables **org-wide CloudFormation StackSets trusted access** and touches every member account; use `NO_MANAGEMENT_USAGE_ROLE=1` only if the payer-account role is not wanted. See [Usage integration](README.md#usage-integration-optional) before enabling.
 
 ## Step 2 — Finish in LumiTure
 

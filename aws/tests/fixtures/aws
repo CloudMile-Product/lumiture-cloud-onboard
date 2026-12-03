@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Offline AWS CLI fixture for the management usage-stack smoke test.
+set -euo pipefail
+
+state=${AWS_SMOKE_STATE:?AWS_SMOKE_STATE is required}
+mkdir -p "${state}"
+printf '%s\n' "$*" >> "${state}/commands"
+
+value_after() {
+  local flag="$1" arg
+  shift
+  for arg in "$@"; do
+    if [[ "${found:-0}" -eq 1 ]]; then printf '%s' "${arg}"; return 0; fi
+    [[ "${arg}" == "${flag}" ]] && found=1
+  done
+  return 1
+}
+
+principal='arn:aws:iam::536697256548:root'
+member_role='LumiTureAccountMemberMonitoringRole'
+template='template'
+
+if [[ "${1:-}" == "--version" ]]; then
+  printf '%s\n' 'aws-cli/2.15.0 Python/3 fixture'
+  exit 0
+fi
+
+service=${1:-}
+operation=${2:-}
+case "${service}/${operation}" in
+  sts/get-caller-identity)
+    printf '%s\n' '{"Account":"123456789012","Arn":"arn:aws:iam::123456789012:user/smoke"}'
+    ;;
+  organizations/describe-organization)
+    if [[ "${AWS_SMOKE_SCENARIO:-}" == "standalone" ]]; then printf '%s\n' 'An error occurred (AWSOrganizationsNotInUseException)' >&2; exit 254; fi
+    printf '%s\n' '{"Organization":{"MasterAccountId":"123456789012","Id":"o-smoke"}}'
+    ;;
+  organizations/list-roots)
+    printf '%s\n' 'r-smoke'
+    ;;
+  bcm-data-exports/list-exports)
+    printf '%s\n' '[]'
+    ;;
+  iam/create-policy)
+    if [[ -e "${state}/policy" ]]; then printf '%s\n' 'EntityAlreadyExists' >&2; exit 255; fi
+    value_after --policy-document "$@" > "${state}/policy"
+    touch "${state}/policy-created"
+    ;;
+  iam/get-policy)
+    printf '%s\n' 'v1'
+    ;;
+  iam/get-policy-version)
+    cat "${state}/policy"
+    ;;
+  iam/create-role)
+    if [[ -e "${state}/billing-role" ]]; then printf '%s\n' 'EntityAlreadyExists' >&2; exit 255; fi
+    value_after --assume-role-policy-document "$@" > "${state}/billing-trust"
+    touch "${state}/billing-role"
+    ;;
+  iam/get-role)
+    role=$(value_after --role-name "$@" || true)
+    if [[ "${role}" == "${member_role}" ]]; then
+      if [[ -e "${state}/management-stack" || "${AWS_SMOKE_SCENARIO:-}" == "manual-role" ]]; then
+        printf '%s\n' "{\"Statement\":[{\"Principal\":{\"AWS\":\"${principal}\"},\"Condition\":{\"StringEquals\":{\"sts:ExternalId\":\"${AWS_SMOKE_USAGE_ID:-usage-id}\"}}}]}"
+      elif [[ "${AWS_SMOKE_SCENARIO:-}" == "role-collision" ]]; then
+        printf '%s\n' '{"Role":{}}'
+      else
+        printf '%s\n' 'NoSuchEntity' >&2; exit 255
+      fi
+    elif [[ -e "${state}/billing-trust" ]]; then
+      cat "${state}/billing-trust"
+    else
+      printf '%s\n' 'NoSuchEntity' >&2; exit 255
+    fi
+    ;;
+  iam/attach-role-policy|iam/update-assume-role-policy)
+    ;;
+  iam/list-attached-role-policies)
+    printf '%s\n' '["arn:aws:iam::123456789012:policy/LumiTureIntegrationPolicy"]'
+    ;;
+  cloudformation/describe-organizations-access)
+    printf '%s\n' 'ENABLED'
+    ;;
+  cloudformation/activate-organizations-access)
+    ;;
+  cloudformation/describe-stack-set)
+    name=$(value_after --stack-set-name "$@" || true)
+    if [[ "${name}" == "LumiTureAccountMemberMonitoringSet" ]]; then
+      printf '%s\n' 'StackSetNotFoundException' >&2; exit 255
+    fi
+    if [[ ! -e "${state}/stackset" ]]; then printf '%s\n' 'StackSetNotFoundException' >&2; exit 255; fi
+    printf '%s\n' "{\"StackSet\":{\"PermissionModel\":\"SERVICE_MANAGED\",\"Parameters\":[{\"ParameterKey\":\"RoleName\",\"ParameterValue\":\"${member_role}\"},{\"ParameterKey\":\"ThirdPartyPrincipalArn\",\"ParameterValue\":\"${principal}\"}],\"TemplateBody\":\"${template}\"}}"
+    ;;
+  cloudformation/create-stack-set)
+    if [[ -e "${state}/stackset" ]]; then printf '%s\n' 'An error occurred (NameAlreadyExistsException)' >&2; exit 254; fi
+    touch "${state}/stackset"
+    ;;
+  cloudformation/list-stack-instances)
+    if [[ -e "${state}/instances" ]]; then
+      printf '%s\n' '{"Summaries":[{"Status":"CURRENT"}]}'
+    else
+      printf '%s\n' '{"Summaries":[]}'
+    fi
+    ;;
+  cloudformation/create-stack-instances)
+    touch "${state}/instances"
+    printf '%s\n' 'operation-smoke'
+    ;;
+  cloudformation/describe-stack-set-operation)
+    printf '%s\n' 'SUCCEEDED'
+    ;;
+  cloudformation/describe-stacks)
+    if [[ "${AWS_SMOKE_SCENARIO:-}" == "foreign-stack" ]]; then
+      printf '%s\n' '{"Stacks":[{"StackStatus":"CREATE_COMPLETE","Parameters":[],"Tags":[]}]}'
+    elif [[ -e "${state}/management-stack" || "${AWS_SMOKE_SCENARIO:-}" == "unknown-external" ]]; then
+      printf '%s\n' "{\"Stacks\":[{\"StackStatus\":\"CREATE_COMPLETE\",\"Parameters\":[{\"ParameterKey\":\"RoleName\",\"ParameterValue\":\"${member_role}\"},{\"ParameterKey\":\"ThirdPartyPrincipalArn\",\"ParameterValue\":\"${principal}\"}],\"Tags\":[{\"Key\":\"LumiTureManaged\",\"Value\":\"usage-monitoring-role\"},{\"Key\":\"LumiTureTemplateUrl\",\"Value\":\"https://lumiture-stackset-template.s3.us-east-1.amazonaws.com/member_role_template.yaml\"}]}]}"
+    else
+      printf '%s\n' 'Stack with id does not exist' >&2; exit 255
+    fi
+    ;;
+  cloudformation/get-template)
+    printf '%s\n' "{\"TemplateBody\":\"${template}\"}"
+    ;;
+  cloudformation/describe-stack-resources)
+    if [[ "${AWS_SMOKE_SCENARIO:-}" == "foreign-stack" ]]; then
+      printf '%s\n' '{"StackResources":[]}'
+    else
+      printf '%s\n' "{\"StackResources\":[{\"ResourceType\":\"AWS::IAM::Role\",\"PhysicalResourceId\":\"${member_role}\"}]}"
+    fi
+    ;;
+  cloudformation/create-stack)
+    touch "${state}/management-stack"
+    ;;
+  cloudformation/update-stack)
+    printf '%s\n' 'No updates are to be performed' >&2; exit 255
+    ;;
+  cloudformation/wait)
+    ;;
+  *)
+    printf '%s\n' "Unhandled fake aws invocation: $*" >&2
+    exit 1
+    ;;
+esac
