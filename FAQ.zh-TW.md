@@ -66,3 +66,25 @@
 ## Q8. 貴司無法授權 IAM 給 LumiTure，怎麼辦？
 
 走檔案上傳：客戶在自己的雲端匯出帳單，再用我們提供的限時上傳網址上傳，或由客戶自己的身分直接複製到 LumiTure 指定的位置，LumiTure 不讀取客戶雲端的任何資料。這條路**只有帳單，沒有用量指標**，因此沒有 Rightsizing。步驟見 [`file-upload/README.zh-TW.md`](file-upload/README.zh-TW.md)。
+
+## Q9. 貴司網路有出站管制，需要開通哪些網域？
+
+連線都是「貴司使用者的瀏覽器 → 外部」，走 HTTPS（443）。LumiTure 不需要連入貴司內網。
+
+| 分類 | 網域 | 用途 |
+|---|---|---|
+| 必要 | `app.lumiture.ai` | LumiTure 網頁介面 |
+| 必要 | `api.lumiture.ai` | 網頁介面呼叫的後端 API |
+| 單一登入（擇一） | `login.microsoftonline.com`、`accounts.google.com`、`github.com` | 依使用的登入方式開通；用帳號密碼登入則不需要 |
+| 建議 | `storage.googleapis.com` | 部分說明圖片 |
+| 建議 | `www.googletagmanager.com`、`www.google-analytics.com` | 網站使用分析，擋掉不影響功能 |
+| 串接時 | `portal.azure.com`、`shell.azure.com` | Azure Portal 與 Cloud Shell |
+| 串接時 | `console.cloud.google.com`、`shell.cloud.google.com` | GCP Console 與 Cloud Shell |
+| 串接時 | `console.aws.amazon.com` | AWS Console 與 CloudShell |
+| 串接時 | `github.com` | 查看本專案的腳本與說明 |
+
+串接腳本在雲端的 Cloud Shell 裡執行，腳本本身的連線不經過貴司網路。如果貴司已經能正常使用各雲的 Console 與 Cloud Shell，串接這部分通常不需要另外開通。
+
+通知信（帳號啟用、重設密碼、告警）的寄件者是 `lumiture.ai-noreply@lumiture.ai`，請確認郵件閘道不會攔截。
+
+**Azure 另需留意：** 帳單匯出會存放在貴司訂閱內的 Storage Account，由 LumiTure 從外部讀取。如果貴司的 Azure Policy 禁止 Storage Account 的公開網路存取，請在串接前告訴我們，一起確認做法。
