@@ -365,7 +365,7 @@ def publish(dest: Destination, cfg: Config, run: RunInfo, split: SplitResult,
             continue
         outcomes[sub] = f"published {len(part_names)} part(s), {split.rows[sub]} rows"
         renew()
-        _prune(dest, pointer_name, generations, run.generation, (current or {}).get("generation"))
+        _prune(dest, pointer_name, generations, run.generation, (current or {}).get("generation"), renew)
     if conflicts:
         raise PointerConflict(f"Pointer changed during publish for {conflicts}; outcomes so far: {outcomes}")
     return outcomes
@@ -381,12 +381,19 @@ def _load_pointer(data: bytes | None, name: str) -> dict | None:
         return None
 
 
-def _prune(dest: Destination, pointer_name: str, generations: str, published: str, replaced: str | None) -> None:
+def _prune(dest: Destination, pointer_name: str, generations: str, published: str, replaced: str | None,
+           renew: Callable[[], None] = lambda: None) -> None:
     """Delete generations created before the published one, except the one it replaced (a load may be reading it).
-    Age is the storage service's creation time, one clock for every writer."""
-    try:
+    Age is the storage service's creation time, one clock for every writer. Each deletion happens only while we
+    still hold the lease and our generation is still live, so no other run can have published in between."""
+
+    def still_ours() -> bool:
+        renew()  # raises if the lease is lost
         live = _load_pointer(dest.read(pointer_name)[0], pointer_name)
-        if not live or live.get("generation") != published:
+        return bool(live) and live.get("generation") == published
+
+    try:
+        if not still_ours():
             return  # someone published after us; their prune is the one that counts
         by_generation: dict[str, list[BlobInfo]] = {}
         for blob in dest.list(generations):
@@ -398,6 +405,8 @@ def _prune(dest: Destination, pointer_name: str, generations: str, published: st
         for generation, blobs in by_generation.items():
             if generation in (published, replaced) or max(b.created for b in blobs) >= cutoff:
                 continue
+            if not still_ours():
+                return
             for blob in blobs:
                 dest.delete(blob.name)
     except Exception as e:  # pruning is housekeeping; a failure must not fail a finished publish
@@ -421,7 +430,9 @@ def _already_done(dest: Destination, cfg: Config, run: RunInfo) -> str | None:
     if record.get("generation") == run.generation:
         return "already published"
     live_time = _parse_time(record.get("source_modified"))
-    if _newer(live_time, record.get("source"), run):
+    # Only a newer run that had rows for every allowed subscription makes an older one useless as a whole;
+    # otherwise the older run may still be the latest data for a subscription the newer one lacked.
+    if record.get("complete") is True and _newer(live_time, record.get("source"), run):
         return f"skipped: a newer run ({live_time.isoformat()}) is already published"
     return None
 
@@ -458,7 +469,7 @@ def _split_and_publish(source: Source, dest: Destination, cfg: Config, run: RunI
         outcomes = publish(dest, cfg, run, split, renew)
     record = json.dumps({"generation": run.generation, "source": run.trigger,
                          "source_modified": run.source_modified.isoformat(),
-                         "allowlist": _allowlist_key(cfg)}).encode()
+                         "allowlist": _allowlist_key(cfg), "complete": not absent}).encode()
     _write_run_record(dest, _run_record_name(cfg, run.month), record, run)
     return {
         "source_parts": len(run.parts),
