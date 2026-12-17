@@ -293,6 +293,15 @@ def test_redelivered_event_downloads_no_data_and_takes_no_lock():
     assert src.opened == [MANIFEST]
 
 
+def test_newly_allowed_subscription_is_published_from_an_already_published_run():
+    dest = MemDest()
+    process_manifest(_source(), dest, parse_config(TENANT, PREFIX, SUB_A), MANIFEST, T0)
+    assert not any(f"/{SUB_B}/" in n for n in dest.blobs)
+    out = process_manifest(_source(), dest, CFG, MANIFEST, T0)  # SUB_B added to the allowlist
+    assert out["subscriptions"] == {SUB_A: "already published", SUB_B: "published 1 part(s), 1 rows"}
+    assert process_manifest(_source(), dest, CFG, MANIFEST, T0)["subscriptions"] == "already published"
+
+
 def test_per_subscription_check_still_guards_without_a_run_record():
     dest = MemDest()
     process_manifest(_source(), dest, CFG, MANIFEST, T0)

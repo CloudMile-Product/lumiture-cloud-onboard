@@ -408,10 +408,15 @@ def _run_record_name(cfg: Config, month: str) -> str:
     return f"{cfg.tenant}/{RUNS}/{month}/{COST_TYPE}.json"
 
 
+def _allowlist_key(cfg: Config) -> str:
+    return hashlib.sha256(",".join(sorted(cfg.subscriptions)).encode()).hexdigest()[:20]
+
+
 def _already_done(dest: Destination, cfg: Config, run: RunInfo) -> str | None:
-    """Why this run needs no work, from the record of the last fully published run of its month."""
+    """Why this run needs no work, from the record of the last fully published run of its month.
+    A record made with another allowlist does not count, so a newly allowed subscription gets published."""
     record = _load_pointer(dest.read(_run_record_name(cfg, run.month))[0], _run_record_name(cfg, run.month))
-    if not record:
+    if not record or record.get("allowlist") != _allowlist_key(cfg):
         return None
     if record.get("generation") == run.generation:
         return "already published"
@@ -452,7 +457,8 @@ def _split_and_publish(source: Source, dest: Destination, cfg: Config, run: RunI
             log.warning("Allowed subscription(s) with no rows in this run (their last snapshot stays): %s", absent)
         outcomes = publish(dest, cfg, run, split, renew)
     record = json.dumps({"generation": run.generation, "source": run.trigger,
-                         "source_modified": run.source_modified.isoformat()}).encode()
+                         "source_modified": run.source_modified.isoformat(),
+                         "allowlist": _allowlist_key(cfg)}).encode()
     _write_run_record(dest, _run_record_name(cfg, run.month), record, run)
     return {
         "source_parts": len(run.parts),
