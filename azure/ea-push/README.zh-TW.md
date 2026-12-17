@@ -132,7 +132,7 @@ az eventgrid system-topic event-subscription create -g $EXPORT_RG --system-topic
 
 | 欄位 | 意義 |
 |---|---|
-| `subscriptions` | 每個訂閱：`published N part(s), M rows`、`already published`，或略過的原因 |
+| `subscriptions` | 每個訂閱：`published N part(s), M rows`、`already published`，或略過的原因。若依執行紀錄判定不需處理，則是單一文字（`already published` 或 `skipped: a newer run ...`）。 |
 | `rows_read` / `manifest_rows` | 分割的匯出兩者必須相等 |
 | `rows_not_allowed` | 不在 `ALLOWED_SUBSCRIPTION_IDS` 的訂閱資料列，不傳送 |
 | `rows_without_subscription` | 沒有 `SubscriptionId` 的資料列，不傳送，並以 **error** 等級記錄。建議設定告警。 |
@@ -156,6 +156,8 @@ python cli.py                      # SOURCE_PREFIX 底下每個月份最新一�
 python cli.py --trigger <manifest.json 或未分割 CSV 的路徑>
 ```
 
+只要缺少任何一個 `LUMITURE_AUTH_*` 設定，Function 與 CLI 都會直接報錯，不會改用其他身分。`LUMITURE_AUTH_USE_DEFAULT_CREDENTIAL=true` 會改用貴司自己的 Azure 登入或 managed identity，僅供以貴司自己的 Storage Account 測試；傳送給 LumiTure 時請勿設定。
+
 ## 傳送哪些資料
 
 只傳送 `ALLOWED_SUBSCRIPTION_IDS` 內訂閱的資料列，依訂閱拆分，欄位與原匯出相同。沒有 `SubscriptionId` 的資料列不會傳送。
@@ -174,11 +176,12 @@ python cli.py --trigger <manifest.json 或未分割 CSV 的路徑>
 - LumiTure 的 loader 讀取發布的檔案：筆數相同、欄位符合 schema、費用總和與原始檔相同。
 - Event Grid → Function → 發布（managed identity）：manifest 寫入後約 3–10 秒完成發布。同一 container 的 amortized 匯出被略過；舊快照已清除並保留被取代的那一份；執行結束後 lock 已釋放。
 - 匯出的資料檔被記錄為 `Not a finished run`；重送已發布的匯出（以及排程模式的 CLI）直接依執行紀錄回應 `already published`，沒有下載匯出檔。
+- 客戶專屬身分：service principal 具該 container 的 Storage Blob Data Contributor，存取條件限制在 `<tenant ID>/`。透過 `cli.py` 完成發布、重送與清理；讀取、覆寫、刪除、lease 或列出其他資料夾、列出整個 container、寫入 container 根目錄、寫入 `<tenant ID>-other/`，都被 Azure 拒絕（403）。
 
 尚未驗證：
 
 - 真實的多訂閱 EA 註冊帳戶匯出。依訂閱拆分目前只有單元測試涵蓋。
-- 以其他 tenant 的客戶專屬身分，在存取條件下寫入 LumiTure 的 storage。
+- 由其他 Entra tenant 使用同一身分（上述測試在同一個 tenant 內進行）。
 - 非常大的匯出檔。
 
 ## 測試

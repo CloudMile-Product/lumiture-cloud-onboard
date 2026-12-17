@@ -302,6 +302,37 @@ def test_newly_allowed_subscription_is_published_from_an_already_published_run()
     assert process_manifest(_source(), dest, CFG, MANIFEST, T0)["subscriptions"] == "already published"
 
 
+def test_late_older_run_still_publishes_a_subscription_the_newer_run_lacked():
+    dest = MemDest()
+    newer_run = f"{PREFIX}20261201-20261231/run-new"
+    newer = _source(run=newer_run, manifest={"dataRowCount": 1, "blobs": [{"blobName": f"{newer_run}/part_1_0001.csv"}]})
+    out = process_manifest(newer, dest, CFG, f"{newer_run}/manifest.json", T0 + timedelta(hours=1))  # SUB_A only
+    assert out["subscriptions_absent"] == [SUB_B]
+    late = process_manifest(_source(), dest, CFG, MANIFEST, T0)  # older, has SUB_B
+    assert late["subscriptions"][SUB_B].startswith("published")
+    assert late["subscriptions"][SUB_A].startswith("skipped: pointer holds newer run")
+    assert _pointer(dest, SUB_A)["source"] == f"{newer_run}/manifest.json"
+
+
+def test_prune_stops_when_the_lease_is_lost():
+    dest = MemDest()
+    pointer = f"{TENANT}/{SUB_A}/202612/daily-actual-cost/_current.json"
+    generations = f"{TENANT}/{SUB_A}/202612/_generations/daily-actual-cost/"
+    for g in ("g0", "g1", "g2"):
+        dest._put(f"{generations}{g}/daily-actual-cost_part_0001.csv.gz", b"x")
+    dest._put(pointer, json.dumps({"generation": "g2"}).encode())
+    calls = []
+
+    def renew():
+        calls.append(1)
+        if len(calls) > 1:
+            raise LockBusy("lease lost")
+
+    before = set(dest.blobs)
+    splitter._prune(dest, pointer, generations, "g2", None, renew)
+    assert set(dest.blobs) == before  # g0/g1 kept: we could no longer prove nobody else published
+
+
 def test_per_subscription_check_still_guards_without_a_run_record():
     dest = MemDest()
     process_manifest(_source(), dest, CFG, MANIFEST, T0)

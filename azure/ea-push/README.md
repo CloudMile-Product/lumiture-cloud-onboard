@@ -132,7 +132,7 @@ After the next export run (or trigger one with **Run now** on the export), check
 
 | Field | Meaning |
 |---|---|
-| `subscriptions` | Per subscription: `published N part(s), M rows`, `already published`, or why it was skipped |
+| `subscriptions` | Per subscription: `published N part(s), M rows`, `already published`, or why it was skipped. A single text instead (`already published`, or `skipped: a newer run ...`) when the run record showed there was nothing to do. |
 | `rows_read` / `manifest_rows` | Must be equal for a partitioned run |
 | `rows_not_allowed` | Rows of subscriptions not in `ALLOWED_SUBSCRIPTION_IDS`; not sent |
 | `rows_without_subscription` | Rows with no `SubscriptionId`; not sent, and logged at **error** level. Set an alert on it. |
@@ -156,6 +156,8 @@ python cli.py                      # newest finished run of each month under SOU
 python cli.py --trigger <path of a manifest.json or unpartitioned CSV>
 ```
 
+If any `LUMITURE_AUTH_*` value is missing, the Function and the CLI stop with an error rather than try another identity. `LUMITURE_AUTH_USE_DEFAULT_CREDENTIAL=true` replaces that identity with your own Azure login or managed identity. It exists only to test against a storage account of your own; never set it when sending to LumiTure.
+
 ## What is sent
 
 Only rows of the subscriptions in `ALLOWED_SUBSCRIPTION_IDS`, split per subscription, with the export's own columns. Rows that carry no `SubscriptionId` are not sent.
@@ -174,11 +176,12 @@ Validated on 2026-12-17 against a real single-subscription export:
 - LumiTure's loader read the published files: same rows, columns matching its schema, same cost total as the source.
 - Event Grid → Function → publish, using a managed identity: published about 3–10 seconds after the manifest landed. An amortized-cost run in the same container was ignored; older snapshots were pruned, keeping the replaced one; the lock was released after the run.
 - The data part of a run was logged as `Not a finished run`; replaying a published run (and the scheduled CLI) answered `already published` from the run record without downloading the export.
+- The per-customer identity: a service principal with Storage Blob Data Contributor on the container and the access condition limited to `<tenant ID>/`. It published, replayed and pruned through `cli.py`. Azure denied it (403) reading, overwriting, deleting, leasing or listing another folder, listing the whole container, writing at the container root, and writing to `<tenant ID>-other/`.
 
 Not yet validated:
 
 - A real multi-subscription EA enrollment export. Splitting by subscription is covered by unit tests only.
-- Writing to LumiTure's storage with the per-customer identity from another tenant, under its access condition.
+- The same identity used from another Entra tenant (the test above ran in one tenant).
 - Very large exports.
 
 ## Tests
