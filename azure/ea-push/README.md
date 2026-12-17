@@ -39,17 +39,26 @@ Each upload is a full month-to-date snapshot that replaces the previous one (exc
 | Item | Used as |
 |---|---|
 | Storage account and container | `LUMITURE_STORAGE_ACCOUNT`, `LUMITURE_CONTAINER` |
-| An identity for **your tenant only** | `LUMITURE_AUTH_TENANT_ID`, `LUMITURE_AUTH_CLIENT_ID`, `LUMITURE_AUTH_CLIENT_SECRET` |
-| Your tenant ID and subscription IDs **exactly as LumiTure registered them** | `CUSTOMER_TENANT_ID`, `ALLOWED_SUBSCRIPTION_IDS` |
+| LumiTure's tenant ID | `LUMITURE_AUTH_TENANT_ID` |
+| Write access for **your tenant only**, granted to the upload identity (see below) | — |
+| Your tenant ID and subscription IDs **exactly as registered in LumiTure** | `CUSTOMER_TENANT_ID`, `ALLOWED_SUBSCRIPTION_IDS` |
 
-The identity is issued per customer. LumiTure grants it **Storage Blob Data Contributor** on the container, with an attribute-based access condition that limits it to your tenant's folder (`<tenant ID>/`) for both blob paths and listing. Inside that folder the Function reads, writes, lists and deletes blobs and takes a lease on its lock blob. Anything outside it is denied by Azure, not by this code, so the identity cannot read or change any other customer's data.
+### The upload identity
+
+Pick one of two options with LumiTure:
+
+- **Your own app (recommended).** Register an app in your Entra ID with supported account types **Accounts in any organizational directory (multitenant)**, and create a client secret for it, ideally kept in your Key Vault. Send LumiTure only the app's **Application (client) ID**, never the secret. LumiTure adds the app to its tenant and grants it the access below. Set `LUMITURE_AUTH_CLIENT_ID` to your app's client ID and `LUMITURE_AUTH_CLIENT_SECRET` to your own secret. No credential crosses between the companies, and you rotate the secret on your own schedule.
+- **An identity from LumiTure.** If your policy does not allow multitenant apps, LumiTure creates an app in its tenant for you and gives you `LUMITURE_AUTH_CLIENT_ID` and `LUMITURE_AUTH_CLIENT_SECRET` over a secure channel, never by email.
+
+Either way the identity is used only for your tenant. LumiTure grants it **Storage Blob Data Contributor** on the container, with an attribute-based access condition that limits it to your tenant's folder (`<tenant ID>/`) for both blob paths and listing. Inside that folder the Function reads, writes, lists and deletes blobs and takes a lease on its lock blob. Anything outside it is denied by Azure, not by this code, so the identity cannot read or change any other customer's data.
 
 Use push or LumiTure's standard copy for a subscription, never both: the two would overwrite each other's snapshots. If LumiTure copied this subscription before, ask them to stop that first. The Function logs a warning when it replaces a snapshot written by LumiTure's copier.
 
 ## What LumiTure needs from you
 
 - Your **tenant ID**.
-- The list of **subscription IDs** to include. LumiTure registers each one and only loads registered subscriptions. Subscriptions not on the list never leave your tenant.
+- The list of **subscription IDs** to include. Each one must be registered in your LumiTure organization (**Authorization → Connect Azure**); only registered subscriptions are loaded. Subscriptions not on the list never leave your tenant.
+- With the recommended option above, your app's **Application (client) ID**.
 
 ## Prerequisites
 
@@ -92,13 +101,13 @@ az role assignment create --assignee-object-id $PRINCIPAL --assignee-principal-t
   --role "Storage Blob Data Reader" --scope "$EXPORT_ID/blobServices/default/containers/$EXPORT_CONTAINER"
 
 # 3. Settings. The secret is read without echo, so it stays out of shell history.
-read -rsp "Client secret from LumiTure: " LT_SECRET; echo
+read -rsp "Client secret of the upload identity: " LT_SECRET; echo
 [ -n "$LT_SECRET" ] || echo "The secret is empty: run the read line again before continuing"
 az functionapp config appsettings set -g $RG -n $FN -o none --settings \
   SOURCE_ACCOUNT=$EXPORT_ACCOUNT SOURCE_CONTAINER=$EXPORT_CONTAINER SOURCE_PREFIX=$SOURCE_PREFIX \
   CUSTOMER_TENANT_ID=<from LumiTure> ALLOWED_SUBSCRIPTION_IDS=<from LumiTure, comma-separated> \
   LUMITURE_STORAGE_ACCOUNT=<from LumiTure> LUMITURE_CONTAINER=<from LumiTure> \
-  LUMITURE_AUTH_TENANT_ID=<from LumiTure> LUMITURE_AUTH_CLIENT_ID=<from LumiTure> \
+  LUMITURE_AUTH_TENANT_ID=<from LumiTure> LUMITURE_AUTH_CLIENT_ID=<upload identity client ID> \
   LUMITURE_AUTH_CLIENT_SECRET="$LT_SECRET"
 unset LT_SECRET
 
@@ -177,11 +186,12 @@ Validated on 2026-12-17 against a real single-subscription export:
 - Event Grid → Function → publish, using a managed identity: published about 3–10 seconds after the manifest landed. An amortized-cost run in the same container was ignored; older snapshots were pruned, keeping the replaced one; the lock was released after the run.
 - The data part of a run was logged as `Not a finished run`; replaying a published run (and the scheduled CLI) answered `already published` from the run record without downloading the export.
 - The per-customer identity: a service principal with Storage Blob Data Contributor on the container and the access condition limited to `<tenant ID>/`. It published, replayed and pruned through `cli.py`. Azure denied it (403) reading, overwriting, deleting, leasing or listing another folder, listing the whole container, writing at the container root, and writing to `<tenant ID>-other/`.
+- A multitenant app with its own secret, added to the storage side with `az ad sp create --id <app ID>` and given the same role and condition: the same allowed and denied results, and `cli.py` published with it. The app and the storage were in one tenant.
 
 Not yet validated:
 
 - A real multi-subscription EA enrollment export. Splitting by subscription is covered by unit tests only.
-- The same identity used from another Entra tenant (the test above ran in one tenant).
+- An identity from one Entra tenant writing to storage in another (both tests above ran within one tenant).
 - Very large exports.
 
 ## Tests
