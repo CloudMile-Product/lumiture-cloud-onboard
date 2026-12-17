@@ -45,12 +45,11 @@ Cost Management 匯出 ──► 貴司 Storage Account ──(Event Grid: BlobC
 
 ### 上傳身分
 
-請與 LumiTure 約定以下其中一種：
+在貴司 Entra ID 註冊應用程式，支援的帳戶類型選**任何組織目錄中的帳戶（多租用戶）**，並建立 client secret，建議存放於貴司 Key Vault。只需將應用程式的**應用程式（用戶端）識別碼**提供給 LumiTure，secret 請勿提供。LumiTure 會將此應用程式加入其租用戶並授予下述權限。`LUMITURE_AUTH_CLIENT_ID` 填貴司應用程式的識別碼，`LUMITURE_AUTH_CLIENT_SECRET` 填貴司自己的 secret。兩家公司之間不需傳遞任何密碼，secret 也由貴司自行輪替。
 
-- **貴司自己的應用程式（建議）。** 在貴司 Entra ID 註冊應用程式，支援的帳戶類型選**任何組織目錄中的帳戶（多租用戶）**，並建立 client secret，建議存放於貴司 Key Vault。只需將應用程式的**應用程式（用戶端）識別碼**提供給 LumiTure，secret 請勿提供。LumiTure 會將此應用程式加入其租用戶並授予下述權限。`LUMITURE_AUTH_CLIENT_ID` 填貴司應用程式的識別碼，`LUMITURE_AUTH_CLIENT_SECRET` 填貴司自己的 secret。兩家公司之間不需傳遞任何密碼，secret 也由貴司自行輪替。
-- **由 LumiTure 提供的身分。** 若貴司政策不允許多租用戶應用程式，LumiTure 會在其租用戶為貴司建立應用程式，並以安全管道（不透過 email）提供 `LUMITURE_AUTH_CLIENT_ID` 與 `LUMITURE_AUTH_CLIENT_SECRET`。
+若貴司政策不允許多租用戶應用程式，請與 LumiTure 聯繫。
 
-無論哪一種，此身分都只用於貴司 tenant。LumiTure 授予它該 container 的 **Storage Blob Data Contributor**，並以屬性型存取條件，將 blob 路徑與列出（list）都限制在貴司 tenant 的資料夾（`<tenant ID>/`）。Function 在這個資料夾內會讀取、寫入、列出、刪除 blob，並對 lock blob 取得 lease。資料夾以外一律被 Azure 拒絕，而不是靠這支程式擋，因此無法讀取或變更其他客戶的資料。
+此身分只用於貴司 tenant。LumiTure 授予它該 container 的 **Storage Blob Data Contributor**，並以屬性型存取條件，將 blob 路徑與列出（list）都限制在貴司 tenant 的資料夾（`<tenant ID>/`）。Function 在這個資料夾內會讀取、寫入、列出、刪除 blob，並對 lock blob 取得 lease。資料夾以外一律被 Azure 拒絕，而不是靠這支程式擋，因此無法讀取或變更其他客戶的資料。
 
 同一個訂閱只能使用推送模式或 LumiTure 標準的複製模式其中一種，不可同時使用，否則兩邊會互相覆蓋快照。若 LumiTure 先前已複製此訂閱，請先請 LumiTure 停用。Function 取代 LumiTure 複製程式寫入的快照時會記錄警告。
 
@@ -58,7 +57,7 @@ Cost Management 匯出 ──► 貴司 Storage Account ──(Event Grid: BlobC
 
 - **Tenant ID**。
 - 要納入的**訂閱 ID 清單**。每個訂閱都需在貴司的 LumiTure 組織中登錄（**Authorization → Connect Azure**），只會載入已登錄的訂閱。不在清單上的訂閱，資料不會離開貴司 tenant。
-- 若採用上述建議做法，提供貴司應用程式的**應用程式（用戶端）識別碼**。
+- 上傳用應用程式的**應用程式（用戶端）識別碼**。
 
 ## 前置條件
 
