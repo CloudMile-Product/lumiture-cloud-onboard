@@ -27,6 +27,8 @@ COST_TYPE = "daily-actual-cost"
 POINTER = "_current.json"
 GENERATIONS = "_generations"
 LOCKS = "_locks"
+RUNS = "_runs"  # per-tenant record of the last fully published run per month
+TICK_ROWS = 100_000  # renew the lease at least this often while splitting
 ROWS_PER_PART = 500_000
 MAX_PARTS = 9999  # the loader accepts a four-digit part index
 SUBSCRIPTION_HEADERS = ("subscriptionid", "subscriptionguid")
@@ -42,6 +44,10 @@ csv.field_size_limit(2**31 - 1)
 
 class LockBusy(Exception):
     """Another invocation is publishing for this tenant; Event Grid will redeliver."""
+
+
+class PointerConflict(Exception):
+    """The pointer moved between our read and our write; failing makes Event Grid redeliver."""
 
 
 @dataclass
@@ -86,7 +92,11 @@ def parse_config(tenant: str, source_prefix: str, allowed_subscription_ids: str)
     bad = [s for s in subs if not _GUID_RE.match(s)]
     if bad:
         raise ValueError(f"ALLOWED_SUBSCRIPTION_IDS has non-GUID values: {bad}")
-    return Config(tenant, prefix, {s.lower(): s for s in subs})
+    lowered = [s.lower() for s in subs]
+    dupes = sorted({s for s in lowered if lowered.count(s) > 1})
+    if dupes:
+        raise ValueError(f"ALLOWED_SUBSCRIPTION_IDS lists the same subscription more than once: {dupes}")
+    return Config(tenant, prefix, dict(zip(lowered, subs)))
 
 
 @dataclass
@@ -129,6 +139,10 @@ def month_folder(blob_name: str, prefix: str) -> str | None:
     return folder
 
 
+def _is_manifest(blob_name: str) -> bool:
+    return blob_name.rsplit("/", 1)[-1].endswith("manifest.json")
+
+
 def is_run_trigger(blob_name: str, prefix: str) -> bool:
     """A blob that marks a complete run under the export root: a partitioned run's manifest.json,
     or an unpartitioned export's single CSV written straight into the month folder."""
@@ -136,7 +150,7 @@ def is_run_trigger(blob_name: str, prefix: str) -> bool:
     if folder is None:
         return False
     rest = blob_name[len(prefix) + len(folder) + 1:]
-    if rest.rsplit("/", 1)[-1] == "manifest.json":
+    if _is_manifest(rest):
         return True
     return "/" not in rest and rest.lower().endswith((".csv", ".csv.gz")) and not _PART_FILE_RE.match(rest)
 
@@ -152,7 +166,7 @@ def describe_run(source: Source, trigger: str, source_modified: datetime, prefix
         raise ValueError(f"{trigger} is not under {prefix}<single-month YYYYMMDD-YYYYMMDD folder>/")
     month = folder[:6]
     generation = generation_for(trigger, source_modified)
-    if trigger.rsplit("/", 1)[-1] != "manifest.json":
+    if not _is_manifest(trigger):
         return RunInfo(trigger, month, [trigger], generation, source_modified)
 
     run_dir = trigger.rsplit("/", 1)[0]
@@ -176,13 +190,30 @@ def _read_manifest(source: Source, manifest_name: str, run_dir: str) -> tuple[li
     if not names:
         raise ValueError(f"Manifest {manifest_name} lists no data blobs")
     rows = manifest.get("dataRowCount")
-    if not isinstance(rows, int):
+    if not _is_count(rows):
         counts = [b.get("dataRowCount") for b in blobs]
-        if not all(isinstance(c, int) for c in counts):
+        if not counts or not all(_is_count(c) for c in counts):
             raise ValueError(f"Manifest {manifest_name} has no dataRowCount to check the run against")
         rows = sum(counts)
     # blobName is container-relative; keep the run-relative tail in case a prefix differs.
     return [f"{run_dir}/{n.rsplit('/', 1)[-1]}" for n in names], rows
+
+
+def _is_count(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def latest_runs_per_month(names: Iterable[str], modified: Callable[[str], datetime], prefix: str) -> list[str]:
+    """The newest finished run of each month under prefix, oldest month first (the CLI's scheduled mode)."""
+    newest: dict[str, tuple[datetime, str]] = {}
+    for name in names:
+        if not is_run_trigger(name, prefix):
+            continue
+        month = month_folder(name, prefix)
+        stamp = (modified(name), name)
+        if month not in newest or stamp > newest[month]:
+            newest[month] = stamp
+    return [newest[m][1] for m in sorted(newest)]
 
 
 def _text_rows(raw: BinaryIO, name: str) -> Iterator[list[str]]:
@@ -224,7 +255,8 @@ class _PartWriter:
             self._fh = self._writer = None
 
 
-def split_run(source: Source, parts: Iterable[str], workdir: str, subscriptions: dict[str, str]) -> SplitResult:
+def split_run(source: Source, parts: Iterable[str], workdir: str, subscriptions: dict[str, str],
+              tick: Callable[[], None] = lambda: None) -> SplitResult:
     """Stream every part once; write one gzip CSV set per allowed subscription, same header as the source."""
     writers: dict[str, _PartWriter] = {}
     result = SplitResult()
@@ -245,7 +277,9 @@ def split_run(source: Source, parts: Iterable[str], workdir: str, subscriptions:
                         raise ValueError(f"No SubscriptionId column in {name}: {header[:10]}...")
                 elif part_header != header:
                     raise ValueError(f"Header of {name} differs from the first part")
-                for row in rows:
+                for n, row in enumerate(rows, 1):
+                    if n % TICK_ROWS == 0:
+                        tick()
                     if not row:
                         continue
                     raw_sub = row[sub_idx].strip() if sub_idx < len(row) else ""
@@ -286,10 +320,19 @@ def _parse_time(value: str | None) -> datetime | None:
         return None
 
 
+def _newer(live_time: datetime | None, live_source, run: RunInfo) -> bool:
+    """The published run is newer than this one (ties broken by trigger name, so both writers agree)."""
+    if live_time is None:
+        return False
+    return (live_time, str(live_source or "")) > (run.source_modified, run.trigger)
+
+
 def publish(dest: Destination, cfg: Config, run: RunInfo, split: SplitResult,
             renew: Callable[[], None] = lambda: None) -> dict[str, str]:
-    """Per subscription: upload parts (immutable), then switch the pointer only if unchanged since read."""
+    """Per subscription: upload parts (immutable), then switch the pointer only if unchanged since read.
+    Raises PointerConflict after the other subscriptions are done if any pointer moved underneath us."""
     outcomes: dict[str, str] = {}
+    conflicts: list[str] = []
     for sub, local_parts in sorted(split.files.items()):
         part_names, pointer_name, generations = destination_paths(
             cfg.tenant, sub, run.month, run.generation, len(local_parts))
@@ -298,8 +341,10 @@ def publish(dest: Destination, cfg: Config, run: RunInfo, split: SplitResult,
         if current and current.get("generation") == run.generation:
             outcomes[sub] = "already published"
             continue
+        if current and isinstance(current.get("source"), list):
+            log.warning("%s was written by LumiTure's own copier; do not run both for one subscription", pointer_name)
         live_time = _parse_time((current or {}).get("source_modified"))
-        if live_time and live_time > run.source_modified:
+        if _newer(live_time, (current or {}).get("source"), run):
             outcomes[sub] = f"skipped: pointer holds newer run {live_time.isoformat()}"
             continue
         for local, remote in zip(local_parts, part_names):
@@ -315,10 +360,14 @@ def publish(dest: Destination, cfg: Config, run: RunInfo, split: SplitResult,
             "published_at": datetime.now(timezone.utc).isoformat(),
         }).encode()
         if not dest.put_pointer(pointer_name, body, etag):
-            outcomes[sub] = "skipped: pointer changed during publish; the next event re-evaluates"
+            outcomes[sub] = "conflict: pointer changed during publish; failing so the event is redelivered"
+            conflicts.append(sub)
             continue
         outcomes[sub] = f"published {len(part_names)} part(s), {split.rows[sub]} rows"
-        _prune(dest, generations, run.generation, (current or {}).get("generation"))
+        renew()
+        _prune(dest, pointer_name, generations, run.generation, (current or {}).get("generation"))
+    if conflicts:
+        raise PointerConflict(f"Pointer changed during publish for {conflicts}; outcomes so far: {outcomes}")
     return outcomes
 
 
@@ -332,10 +381,13 @@ def _load_pointer(data: bytes | None, name: str) -> dict | None:
         return None
 
 
-def _prune(dest: Destination, generations: str, published: str, replaced: str | None) -> None:
+def _prune(dest: Destination, pointer_name: str, generations: str, published: str, replaced: str | None) -> None:
     """Delete generations created before the published one, except the one it replaced (a load may be reading it).
     Age is the storage service's creation time, one clock for every writer."""
     try:
+        live = _load_pointer(dest.read(pointer_name)[0], pointer_name)
+        if not live or live.get("generation") != published:
+            return  # someone published after us; their prune is the one that counts
         by_generation: dict[str, list[BlobInfo]] = {}
         for blob in dest.list(generations):
             by_generation.setdefault(blob.name[len(generations):].split("/", 1)[0], []).append(blob)
@@ -352,26 +404,57 @@ def _prune(dest: Destination, generations: str, published: str, replaced: str | 
         log.warning("Could not prune old generations under %s: %r", generations, e)
 
 
+def _run_record_name(cfg: Config, month: str) -> str:
+    return f"{cfg.tenant}/{RUNS}/{month}/{COST_TYPE}.json"
+
+
+def _already_done(dest: Destination, cfg: Config, run: RunInfo) -> str | None:
+    """Why this run needs no work, from the record of the last fully published run of its month."""
+    record = _load_pointer(dest.read(_run_record_name(cfg, run.month))[0], _run_record_name(cfg, run.month))
+    if not record:
+        return None
+    if record.get("generation") == run.generation:
+        return "already published"
+    live_time = _parse_time(record.get("source_modified"))
+    if _newer(live_time, record.get("source"), run):
+        return f"skipped: a newer run ({live_time.isoformat()}) is already published"
+    return None
+
+
 def process_manifest(source: Source, dest: Destination, cfg: Config, trigger: str,
                      source_modified: datetime) -> dict:
     """Whole pipeline for one finished export run."""
     run = describe_run(source, trigger, source_modified, cfg.source_prefix)
-    with dest.lock(f"{cfg.tenant}/{LOCKS}/{COST_TYPE}.lock") as renew:
-        with tempfile.TemporaryDirectory(prefix="ea-split-") as workdir:
-            split = split_run(source, run.parts, workdir, cfg.subscriptions)
-            if run.expected_rows is not None and split.rows_read != run.expected_rows:
-                raise ValueError(
-                    f"Read {split.rows_read} rows but the manifest declares {run.expected_rows}; nothing published")
-            if split.rows_without_subscription:
-                log.error("%d row(s) have no SubscriptionId and will not be sent", split.rows_without_subscription)
-            absent = sorted(s for s in cfg.subscriptions.values() if s not in split.files)
-            if absent:
-                log.warning("Allowed subscription(s) with no rows in this run (their last snapshot stays): %s", absent)
-            outcomes = publish(dest, cfg, run, split, renew)
-    summary = {
-        "trigger": trigger,
-        "month": run.month,
-        "generation": run.generation,
+    summary = {"trigger": trigger, "month": run.month, "generation": run.generation}
+    done = _already_done(dest, cfg, run)  # cheap check first: a redelivered event downloads nothing
+    if done is None:
+        with dest.lock(f"{cfg.tenant}/{LOCKS}/{COST_TYPE}.lock") as renew:
+            done = _already_done(dest, cfg, run)  # a run may have finished while we waited
+            if done is None:
+                summary.update(_split_and_publish(source, dest, cfg, run, renew))
+    if done is not None:
+        summary["subscriptions"] = done
+    log.info("Run summary: %s", json.dumps(summary))
+    return summary
+
+
+def _split_and_publish(source: Source, dest: Destination, cfg: Config, run: RunInfo,
+                       renew: Callable[[], None]) -> dict:
+    with tempfile.TemporaryDirectory(prefix="ea-split-") as workdir:
+        split = split_run(source, run.parts, workdir, cfg.subscriptions, tick=renew)
+        if run.expected_rows is not None and split.rows_read != run.expected_rows:
+            raise ValueError(
+                f"Read {split.rows_read} rows but the manifest declares {run.expected_rows}; nothing published")
+        if split.rows_without_subscription:
+            log.error("%d row(s) have no SubscriptionId and will not be sent", split.rows_without_subscription)
+        absent = sorted(s for s in cfg.subscriptions.values() if s not in split.files)
+        if absent:
+            log.warning("Allowed subscription(s) with no rows in this run (their last snapshot stays): %s", absent)
+        outcomes = publish(dest, cfg, run, split, renew)
+    record = json.dumps({"generation": run.generation, "source": run.trigger,
+                         "source_modified": run.source_modified.isoformat()}).encode()
+    _write_run_record(dest, _run_record_name(cfg, run.month), record, run)
+    return {
         "source_parts": len(run.parts),
         "rows_read": split.rows_read,
         "manifest_rows": run.expected_rows,
@@ -380,5 +463,16 @@ def process_manifest(source: Source, dest: Destination, cfg: Config, trigger: st
         "subscriptions_absent": absent,
         "subscriptions": outcomes,
     }
-    log.info("Run summary: %s", json.dumps(summary))
-    return summary
+
+
+def _write_run_record(dest: Destination, name: str, body: bytes, run: RunInfo) -> None:
+    """Record the run as done unless a newer one is recorded; only an optimisation, so failures only warn."""
+    try:
+        data, etag = dest.read(name)
+        current = _load_pointer(data, name)
+        if current and _newer(_parse_time(current.get("source_modified")), current.get("source"), run):
+            return
+        if not dest.put_pointer(name, body, etag):
+            log.warning("Run record %s changed while writing; left as is", name)
+    except Exception as e:
+        log.warning("Could not write run record %s: %r", name, e)

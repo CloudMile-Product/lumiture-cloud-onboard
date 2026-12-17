@@ -139,12 +139,15 @@ def _keep_renewing(lease, stop: threading.Event, name: str) -> None:
 
 
 def _destination_credential():
-    tenant = os.getenv("LUMITURE_AUTH_TENANT_ID")
-    client = os.getenv("LUMITURE_AUTH_CLIENT_ID")
-    secret = os.getenv("LUMITURE_AUTH_CLIENT_SECRET")
-    if tenant and client and secret:
-        return ClientSecretCredential(tenant, client, secret)
-    return DefaultAzureCredential()
+    """The per-customer identity LumiTure issued. No silent fallback: a missing secret must not send another identity."""
+    names = ("LUMITURE_AUTH_TENANT_ID", "LUMITURE_AUTH_CLIENT_ID", "LUMITURE_AUTH_CLIENT_SECRET")
+    if os.getenv("LUMITURE_AUTH_USE_DEFAULT_CREDENTIAL", "").lower() == "true":
+        return DefaultAzureCredential()  # testing against your own storage only
+    values = [os.getenv(n, "").strip() for n in names]
+    missing = [n for n, v in zip(names, values) if not v]
+    if missing:
+        raise RuntimeError(f"Missing setting(s) {missing}: set the identity LumiTure gave you")
+    return ClientSecretCredential(*values)
 
 
 def build_clients(source_account: str, source_container: str) -> tuple[BlobSource, BlobDestination]:

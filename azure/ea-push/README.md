@@ -27,7 +27,12 @@ Cost Management export ──► your storage account ──(Event Grid: BlobCre
 4. Only rows of subscriptions in `ALLOWED_SUBSCRIPTION_IDS` are sent. Each one gets a gzip CSV set with the original header.
 5. Per subscription, it uploads all parts first and switches the `_current.json` pointer last, so LumiTure never reads a half-written month. Published parts are never rewritten.
 
-Each upload is a full month-to-date snapshot that replaces the previous one. One run at a time is processed per tenant (a lease on a lock blob); the pointer is switched only if nobody changed it since it was read; a repeated event republishes nothing; and an older run never replaces a newer one. Older snapshots are deleted after a new one is published, except the one it replaced.
+Each upload is a full month-to-date snapshot that replaces the previous one (except for a subscription with no rows in the run; see [Limitations](#limitations)).
+
+- **Repeats are cheap.** After a run is fully published, the Function records it under `<tenant ID>/_runs/`. A repeated event, or an older run arriving late, is answered from that record without downloading the export.
+- **One run at a time per tenant**, using a lease on a lock blob. The lease is renewed while the export is split and uploaded.
+- **No lost updates.** The pointer is switched only if nobody changed it since it was read. If it changed, the run fails after finishing the other subscriptions, and Event Grid redelivers it. An older run never replaces a newer one.
+- **Cleanup.** After a new snapshot is published, older ones are deleted, except the one it replaced. Nothing is deleted if another run has published since.
 
 ## What LumiTure provides
 
@@ -37,7 +42,9 @@ Each upload is a full month-to-date snapshot that replaces the previous one. One
 | An identity for **your tenant only** | `LUMITURE_AUTH_TENANT_ID`, `LUMITURE_AUTH_CLIENT_ID`, `LUMITURE_AUTH_CLIENT_SECRET` |
 | Your tenant ID and subscription IDs **exactly as LumiTure registered them** | `CUSTOMER_TENANT_ID`, `ALLOWED_SUBSCRIPTION_IDS` |
 
-The identity is issued per customer. LumiTure grants it write access to the container only under your tenant's folder (`<tenant ID>/`), with an attribute-based access condition, so it cannot read or change any other customer's data. Writing anywhere else is denied by Azure, not by this code.
+The identity is issued per customer. LumiTure grants it **Storage Blob Data Contributor** on the container, with an attribute-based access condition that limits it to your tenant's folder (`<tenant ID>/`) for both blob paths and listing. Inside that folder the Function reads, writes, lists and deletes blobs and takes a lease on its lock blob. Anything outside it is denied by Azure, not by this code, so the identity cannot read or change any other customer's data.
+
+Use push or LumiTure's standard copy for a subscription, never both: the two would overwrite each other's snapshots. If LumiTure copied this subscription before, ask them to stop that first. The Function logs a warning when it replaces a snapshot written by LumiTure's copier.
 
 ## What LumiTure needs from you
 
@@ -53,7 +60,7 @@ The identity is issued per customer. LumiTure grants it write access to the cont
 
 ## Deploy
 
-Run in Azure Cloud Shell (Bash) or any shell with `az`. Replace the values in the first block.
+Run in Azure Cloud Shell (Bash), or in **bash** with `az` installed (`read -rsp` in step 3 does not work in zsh). Replace the values in the first block.
 
 ```bash
 RG=<resource group for the Function>
@@ -86,6 +93,7 @@ az role assignment create --assignee-object-id $PRINCIPAL --assignee-principal-t
 
 # 3. Settings. The secret is read without echo, so it stays out of shell history.
 read -rsp "Client secret from LumiTure: " LT_SECRET; echo
+[ -n "$LT_SECRET" ] || echo "The secret is empty: run the read line again before continuing"
 az functionapp config appsettings set -g $RG -n $FN -o none --settings \
   SOURCE_ACCOUNT=$EXPORT_ACCOUNT SOURCE_CONTAINER=$EXPORT_CONTAINER SOURCE_PREFIX=$SOURCE_PREFIX \
   CUSTOMER_TENANT_ID=<from LumiTure> ALLOWED_SUBSCRIPTION_IDS=<from LumiTure, comma-separated> \
@@ -104,7 +112,7 @@ az eventgrid system-topic create -g $EXPORT_RG -n $EXPORT_ACCOUNT-topic \
   -l "$(az storage account show -n $EXPORT_ACCOUNT -g $EXPORT_RG --query location -o tsv)" \
   --topic-type Microsoft.Storage.StorageAccounts --source $EXPORT_ID
 az eventgrid system-topic event-subscription create -g $EXPORT_RG --system-topic-name $EXPORT_ACCOUNT-topic \
-  -n lumiture-ea-push --endpoint-type azurefunction \
+  -n lumiture-ea-push-$FN --endpoint-type azurefunction \
   --endpoint "$(az functionapp show -g $RG -n $FN --query id -o tsv)/functions/on_export_blob" \
   --included-event-types Microsoft.Storage.BlobCreated \
   --subject-begins-with "/blobServices/default/containers/$EXPORT_CONTAINER/blobs/$SOURCE_PREFIX"
@@ -130,19 +138,21 @@ After the next export run (or trigger one with **Run now** on the export), check
 | `rows_without_subscription` | Rows with no `SubscriptionId`; not sent, and logged at **error** level. Set an alert on it. |
 | `subscriptions_absent` | Allowed subscriptions with no rows in this run |
 
+If there is no `Run summary` at all, look for `Not a finished run under ...` lines: they mean events arrive but `SOURCE_PREFIX` does not match where the export writes.
+
 Then tell LumiTure the run time so they can confirm the data on their side.
 
 ## Run by hand or on a schedule
 
-`cli.py` runs the same code on one export run, for a first test or for a scheduled job instead of Event Grid. It reads the same settings from the environment:
+`cli.py` runs the same code, for a first test or for a scheduled job instead of Event Grid. Without `--trigger` it processes the newest finished run of **each month** under `SOURCE_PREFIX`, so the previous month's final export (Azure restates the last month early in the next one) is not missed. Runs already published are answered from the run record without downloading. It reads the same settings from the environment, run in bash:
 
 ```bash
 pip install -r requirements.txt
 export SOURCE_ACCOUNT=... SOURCE_CONTAINER=... SOURCE_PREFIX=... CUSTOMER_TENANT_ID=... ALLOWED_SUBSCRIPTION_IDS=... \
        LUMITURE_STORAGE_ACCOUNT=... LUMITURE_CONTAINER=... LUMITURE_AUTH_TENANT_ID=... LUMITURE_AUTH_CLIENT_ID=...
 read -rsp "Client secret: " LUMITURE_AUTH_CLIENT_SECRET; echo; export LUMITURE_AUTH_CLIENT_SECRET
-az login   # the source export is read with your az login (DefaultAzureCredential)
-python cli.py                      # newest finished run under SOURCE_PREFIX
+az login   # the source export is read with your az login; LumiTure's storage only with the identity above
+python cli.py                      # newest finished run of each month under SOURCE_PREFIX
 python cli.py --trigger <path of a manifest.json or unpartitioned CSV>
 ```
 
@@ -163,6 +173,7 @@ Validated on 2026-12-17 against a real single-subscription export:
 - Row count matched the manifest (218 = 218). A repeated run published nothing; an older run did not replace a newer one.
 - LumiTure's loader read the published files: same rows, columns matching its schema, same cost total as the source.
 - Event Grid → Function → publish, using a managed identity: published about 3–10 seconds after the manifest landed. An amortized-cost run in the same container was ignored; older snapshots were pruned, keeping the replaced one; the lock was released after the run.
+- The data part of a run was logged as `Not a finished run`; replaying a published run (and the scheduled CLI) answered `already published` from the run record without downloading the export.
 
 Not yet validated:
 

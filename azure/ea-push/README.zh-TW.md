@@ -27,7 +27,12 @@ Cost Management 匯出 ──► 貴司 Storage Account ──(Event Grid: BlobC
 4. 只傳送 `ALLOWED_SUBSCRIPTION_IDS` 內訂閱的資料列，每個訂閱一組 gzip CSV，保留原始欄位標頭。
 5. 每個訂閱先上傳所有檔案，最後才切換 `_current.json` 指標，LumiTure 不會讀到寫到一半的月份。已發布的檔案不會被改寫。
 
-每次上傳都是「本月至今」的完整快照，取代前一次。同一 tenant 一次只處理一個匯出（以 lock blob 的 lease 控制）；指標只有在讀取後未被他人改動時才會切換；同一事件重送不會重複發布；較舊的匯出不會取代較新的。新快照發布後會刪除更舊的快照，但保留剛被取代的那一份。
+每次上傳都是「本月至今」的完整快照，取代前一次（這次沒有資料列的訂閱除外，見[限制](#限制)）。
+
+- **重送不重做。** 一次匯出完整發布後，Function 會記錄在 `<tenant ID>/_runs/`。同一事件重送，或較舊的匯出晚到，都直接依這筆紀錄回應，不會下載匯出檔。
+- **同一 tenant 一次只處理一個匯出**，以 lock blob 的 lease 控制；拆分與上傳期間會持續續約。
+- **不會蓋掉別人的更新。** 指標只有在讀取後未被改動時才會切換；若被改動，會先處理完其他訂閱，再讓這次執行失敗，由 Event Grid 重送。較舊的匯出不會取代較新的。
+- **清理。** 新快照發布後，會刪除更舊的快照，但保留剛被取代的那一份；若之後已有其他執行發布，就不刪除。
 
 ## LumiTure 提供
 
@@ -37,7 +42,9 @@ Cost Management 匯出 ──► 貴司 Storage Account ──(Event Grid: BlobC
 | **只供貴司 tenant 使用**的身分 | `LUMITURE_AUTH_TENANT_ID`、`LUMITURE_AUTH_CLIENT_ID`、`LUMITURE_AUTH_CLIENT_SECRET` |
 | **與 LumiTure 登錄內容完全一致**的 tenant ID 與訂閱 ID | `CUSTOMER_TENANT_ID`、`ALLOWED_SUBSCRIPTION_IDS` |
 
-此身分每個客戶各一個。LumiTure 以屬性型存取條件，只允許它寫入 container 中貴司 tenant 的資料夾（`<tenant ID>/`），無法讀取或變更其他客戶的資料。寫到其他位置會被 Azure 拒絕，而不是靠這支程式擋。
+此身分每個客戶各一個。LumiTure 授予它該 container 的 **Storage Blob Data Contributor**，並以屬性型存取條件，將 blob 路徑與列出（list）都限制在貴司 tenant 的資料夾（`<tenant ID>/`）。Function 在這個資料夾內會讀取、寫入、列出、刪除 blob，並對 lock blob 取得 lease。資料夾以外一律被 Azure 拒絕，而不是靠這支程式擋，因此無法讀取或變更其他客戶的資料。
+
+同一個訂閱只能使用推送模式或 LumiTure 標準的複製模式其中一種，不可同時使用，否則兩邊會互相覆蓋快照。若 LumiTure 先前已複製此訂閱，請先請 LumiTure 停用。Function 取代 LumiTure 複製程式寫入的快照時會記錄警告。
 
 ## 需要貴司提供
 
@@ -53,7 +60,7 @@ Cost Management 匯出 ──► 貴司 Storage Account ──(Event Grid: BlobC
 
 ## 部署
 
-在 Azure Cloud Shell（Bash）或任何有 `az` 的環境執行，先替換第一段的值。
+在 Azure Cloud Shell（Bash），或已安裝 `az` 的 **bash** 執行（第 3 步的 `read -rsp` 在 zsh 無法使用）。先替換第一段的值。
 
 ```bash
 RG=<Function 用的資源群組>
@@ -86,6 +93,7 @@ az role assignment create --assignee-object-id $PRINCIPAL --assignee-principal-t
 
 # 3. 設定。secret 以不回顯方式輸入，不會留在 shell 歷史紀錄。
 read -rsp "LumiTure 提供的 client secret: " LT_SECRET; echo
+[ -n "$LT_SECRET" ] || echo "secret 是空的：請重新執行 read 那一行再繼續"
 az functionapp config appsettings set -g $RG -n $FN -o none --settings \
   SOURCE_ACCOUNT=$EXPORT_ACCOUNT SOURCE_CONTAINER=$EXPORT_CONTAINER SOURCE_PREFIX=$SOURCE_PREFIX \
   CUSTOMER_TENANT_ID=<LumiTure 提供> ALLOWED_SUBSCRIPTION_IDS=<LumiTure 提供，逗號分隔> \
@@ -104,7 +112,7 @@ az eventgrid system-topic create -g $EXPORT_RG -n $EXPORT_ACCOUNT-topic \
   -l "$(az storage account show -n $EXPORT_ACCOUNT -g $EXPORT_RG --query location -o tsv)" \
   --topic-type Microsoft.Storage.StorageAccounts --source $EXPORT_ID
 az eventgrid system-topic event-subscription create -g $EXPORT_RG --system-topic-name $EXPORT_ACCOUNT-topic \
-  -n lumiture-ea-push --endpoint-type azurefunction \
+  -n lumiture-ea-push-$FN --endpoint-type azurefunction \
   --endpoint "$(az functionapp show -g $RG -n $FN --query id -o tsv)/functions/on_export_blob" \
   --included-event-types Microsoft.Storage.BlobCreated \
   --subject-begins-with "/blobServices/default/containers/$EXPORT_CONTAINER/blobs/$SOURCE_PREFIX"
@@ -130,19 +138,21 @@ az eventgrid system-topic event-subscription create -g $EXPORT_RG --system-topic
 | `rows_without_subscription` | 沒有 `SubscriptionId` 的資料列，不傳送，並以 **error** 等級記錄。建議設定告警。 |
 | `subscriptions_absent` | 允許的訂閱中，這次沒有任何資料列的訂閱 |
 
-再把執行時間告知 LumiTure，由我們確認資料已進來。
+若完全沒有 `Run summary`，請找 `Not a finished run under ...` 的記錄：代表事件有送達，但 `SOURCE_PREFIX` 與匯出實際寫入的位置不符。
+
+再把執行時間告知 LumiTure，由 LumiTure 確認資料已進來。
 
 ## 手動或排程執行
 
-`cli.py` 以相同程式處理一次匯出，可用於第一次測試，或改用排程取代 Event Grid。它從環境變數讀取與 Function 相同的設定：
+`cli.py` 使用相同程式，可用於第一次測試，或改用排程取代 Event Grid。未指定 `--trigger` 時，會處理 `SOURCE_PREFIX` 底下**每個月份**最新一次已完成的匯出，因此不會漏掉上個月的最終匯出（Azure 會在次月初重新匯出上個月）。已發布過的匯出直接依紀錄回應，不會下載。它從環境變數讀取與 Function 相同的設定，請在 bash 執行：
 
 ```bash
 pip install -r requirements.txt
 export SOURCE_ACCOUNT=... SOURCE_CONTAINER=... SOURCE_PREFIX=... CUSTOMER_TENANT_ID=... ALLOWED_SUBSCRIPTION_IDS=... \
        LUMITURE_STORAGE_ACCOUNT=... LUMITURE_CONTAINER=... LUMITURE_AUTH_TENANT_ID=... LUMITURE_AUTH_CLIENT_ID=...
 read -rsp "Client secret: " LUMITURE_AUTH_CLIENT_SECRET; echo; export LUMITURE_AUTH_CLIENT_SECRET
-az login   # 以 az 登入身分讀取來源匯出（DefaultAzureCredential）
-python cli.py                      # SOURCE_PREFIX 底下最新一次已完成的匯出
+az login   # 以 az 登入身分讀取來源匯出；寫入 LumiTure 只使用上面的身分
+python cli.py                      # SOURCE_PREFIX 底下每個月份最新一次已完成的匯出
 python cli.py --trigger <manifest.json 或未分割 CSV 的路徑>
 ```
 
@@ -163,6 +173,7 @@ python cli.py --trigger <manifest.json 或未分割 CSV 的路徑>
 - 筆數與 manifest 相符（218 = 218）；重送不重複發布；較舊的匯出沒有取代較新的。
 - LumiTure 的 loader 讀取發布的檔案：筆數相同、欄位符合 schema、費用總和與原始檔相同。
 - Event Grid → Function → 發布（managed identity）：manifest 寫入後約 3–10 秒完成發布。同一 container 的 amortized 匯出被略過；舊快照已清除並保留被取代的那一份；執行結束後 lock 已釋放。
+- 匯出的資料檔被記錄為 `Not a finished run`；重送已發布的匯出（以及排程模式的 CLI）直接依執行紀錄回應 `already published`，沒有下載匯出檔。
 
 尚未驗證：
 
