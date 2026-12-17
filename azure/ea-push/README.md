@@ -45,12 +45,11 @@ Each upload is a full month-to-date snapshot that replaces the previous one (exc
 
 ### The upload identity
 
-Pick one of two options with LumiTure:
+Register an app in your Entra ID with supported account types **Accounts in any organizational directory (multitenant)**, and create a client secret for it, ideally kept in your Key Vault. Send LumiTure only the app's **Application (client) ID**, never the secret. LumiTure adds the app to its tenant and grants it the access below. Set `LUMITURE_AUTH_CLIENT_ID` to your app's client ID and `LUMITURE_AUTH_CLIENT_SECRET` to your own secret. No credential crosses between the companies, and you rotate the secret on your own schedule.
 
-- **Your own app (recommended).** Register an app in your Entra ID with supported account types **Accounts in any organizational directory (multitenant)**, and create a client secret for it, ideally kept in your Key Vault. Send LumiTure only the app's **Application (client) ID**, never the secret. LumiTure adds the app to its tenant and grants it the access below. Set `LUMITURE_AUTH_CLIENT_ID` to your app's client ID and `LUMITURE_AUTH_CLIENT_SECRET` to your own secret. No credential crosses between the companies, and you rotate the secret on your own schedule.
-- **An identity from LumiTure.** If your policy does not allow multitenant apps, LumiTure creates an app in its tenant for you and gives you `LUMITURE_AUTH_CLIENT_ID` and `LUMITURE_AUTH_CLIENT_SECRET` over a secure channel, never by email.
+If your policy does not allow multitenant apps, contact LumiTure.
 
-Either way the identity is used only for your tenant. LumiTure grants it **Storage Blob Data Contributor** on the container, with an attribute-based access condition that limits it to your tenant's folder (`<tenant ID>/`) for both blob paths and listing. Inside that folder the Function reads, writes, lists and deletes blobs and takes a lease on its lock blob. Anything outside it is denied by Azure, not by this code, so the identity cannot read or change any other customer's data.
+The identity is used only for your tenant. LumiTure grants it **Storage Blob Data Contributor** on the container, with an attribute-based access condition that limits it to your tenant's folder (`<tenant ID>/`) for both blob paths and listing. Inside that folder the Function reads, writes, lists and deletes blobs and takes a lease on its lock blob. Anything outside it is denied by Azure, not by this code, so the identity cannot read or change any other customer's data.
 
 Use push or LumiTure's standard copy for a subscription, never both: the two would overwrite each other's snapshots. If LumiTure copied this subscription before, ask them to stop that first. The Function logs a warning when it replaces a snapshot written by LumiTure's copier.
 
@@ -58,7 +57,7 @@ Use push or LumiTure's standard copy for a subscription, never both: the two wou
 
 - Your **tenant ID**.
 - The list of **subscription IDs** to include. Each one must be registered in your LumiTure organization (**Authorization → Connect Azure**); only registered subscriptions are loaded. Subscriptions not on the list never leave your tenant.
-- With the recommended option above, your app's **Application (client) ID**.
+- Your upload app's **Application (client) ID**.
 
 ## Prerequisites
 
