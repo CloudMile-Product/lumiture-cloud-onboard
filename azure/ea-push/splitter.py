@@ -16,117 +16,176 @@ import logging
 import os
 import re
 import tempfile
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Iterable, Iterator, Protocol
+from typing import BinaryIO, Callable, Iterable, Iterator, Protocol
 
 log = logging.getLogger("ea_export_push")
 
 COST_TYPE = "daily-actual-cost"
 POINTER = "_current.json"
 GENERATIONS = "_generations"
+LOCKS = "_locks"
 ROWS_PER_PART = 500_000
+MAX_PARTS = 9999  # the loader accepts a four-digit part index
 SUBSCRIPTION_HEADERS = ("subscriptionid", "subscriptionguid")
-_MONTH_FOLDER_RE = re.compile(r"(?:^|/)(\d{4})(\d{2})\d{2}-\d{8}(?:/|$)")
-_GUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-# Mirrors the part-path pattern LumiTure's loader accepts.
+_MONTH_FOLDER_RE = re.compile(r"^(\d{8})-(\d{8})$")
+_GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_PART_FILE_RE = re.compile(r"^part_\d+_\d+\.csv(\.gz)?$", re.IGNORECASE)
+# Mirrors the generation charset LumiTure's loader accepts in part paths.
 _GENERATION_RE = re.compile(r"^[0-9A-Za-z-]+$")
 
+# Cost exports can carry long tag/JSON fields; the csv module's default cap is 128 KiB.
+csv.field_size_limit(2**31 - 1)
 
-class Destination(Protocol):
-    def upload(self, name: str, data: bytes, overwrite: bool = True) -> None: ...
-    def read(self, name: str) -> bytes | None: ...
+
+class LockBusy(Exception):
+    """Another invocation is publishing for this tenant; Event Grid will redeliver."""
+
+
+@dataclass
+class BlobInfo:
+    name: str
+    created: datetime
 
 
 class Source(Protocol):
     def list(self, prefix: str) -> list[str]: ...
-    def open(self, name: str) -> io.BufferedIOBase: ...
+    def open(self, name: str) -> BinaryIO: ...
+
+
+class Destination(Protocol):
+    def read(self, name: str) -> tuple[bytes | None, str | None]: ...  # (content, etag)
+    def put_part(self, name: str, data: BinaryIO) -> bool: ...  # False if it already exists
+    def put_pointer(self, name: str, data: bytes, etag: str | None) -> bool: ...  # False if changed since read
+    def list(self, prefix: str) -> list[BlobInfo]: ...
+    def delete(self, name: str) -> None: ...
+    def lock(self, name: str) -> AbstractContextManager[Callable[[], None]]: ...  # yields renew()
+
+
+@dataclass
+class Config:
+    tenant: str  # exactly as LumiTure registered it; the destination path root
+    source_prefix: str  # export root, e.g. cost/daily-actual-cost/
+    subscriptions: dict[str, str]  # lower-cased ID -> ID exactly as registered with LumiTure
+
+
+def parse_config(tenant: str, source_prefix: str, allowed_subscription_ids: str) -> Config:
+    tenant = (tenant or "").strip()
+    if not _GUID_RE.match(tenant):
+        raise ValueError("CUSTOMER_TENANT_ID must be a tenant GUID")
+    prefix = (source_prefix or "").strip().lstrip("/")
+    if not prefix:
+        raise ValueError("SOURCE_PREFIX is required, e.g. cost/daily-actual-cost/")
+    if not prefix.endswith("/"):
+        prefix += "/"
+    subs = [s.strip() for s in (allowed_subscription_ids or "").split(",") if s.strip()]
+    if not subs:
+        raise ValueError("ALLOWED_SUBSCRIPTION_IDS is required: the subscriptions agreed with LumiTure")
+    bad = [s for s in subs if not _GUID_RE.match(s)]
+    if bad:
+        raise ValueError(f"ALLOWED_SUBSCRIPTION_IDS has non-GUID values: {bad}")
+    return Config(tenant, prefix, {s.lower(): s for s in subs})
 
 
 @dataclass
 class RunInfo:
-    manifest_name: str
+    trigger: str
     month: str  # YYYYMM
     parts: list[str]
     generation: str
-    source_modified: str  # ISO time of the manifest, for out-of-order protection
-    expected_rows: int | None = None  # manifest dataRowCount, checked before anything is published
+    source_modified: datetime
+    expected_rows: int | None = None
 
 
 @dataclass
 class SplitResult:
-    files: dict[str, list[str]] = field(default_factory=dict)  # subscription -> local part paths
+    files: dict[str, list[str]] = field(default_factory=dict)  # registered subscription ID -> local parts
     rows: dict[str, int] = field(default_factory=dict)
     rows_without_subscription: int = 0
+    rows_not_allowed: int = 0
+
+    @property
+    def rows_read(self) -> int:
+        return sum(self.rows.values()) + self.rows_without_subscription + self.rows_not_allowed
 
 
-def month_of(path: str) -> str | None:
-    """YYYYMM from the export's YYYYMMDD-YYYYMMDD run folder."""
-    m = _MONTH_FOLDER_RE.search(path)
-    return f"{m.group(1)}{m.group(2)}" if m else None
+def month_folder(blob_name: str, prefix: str) -> str | None:
+    """The single-month YYYYMMDD-YYYYMMDD folder directly under prefix, or None."""
+    if not blob_name.startswith(prefix):
+        return None
+    folder, sep, _ = blob_name[len(prefix):].partition("/")
+    m = _MONTH_FOLDER_RE.match(folder)
+    if not sep or not m:
+        return None
+    try:
+        start = datetime.strptime(m.group(1), "%Y%m%d")
+        end = datetime.strptime(m.group(2), "%Y%m%d")
+    except ValueError:
+        return None
+    if start.day != 1 or (start.year, start.month) != (end.year, end.month) or end < start:
+        return None
+    return folder
 
 
-def generation_for(manifest_name: str, source_modified: str) -> str:
-    """Same source run -> same generation, so a redelivered event republishes identically."""
-    return hashlib.sha256(f"{manifest_name}|{source_modified}".encode()).hexdigest()[:20]
-
-
-def is_run_trigger(blob_name: str) -> bool:
-    """A blob that marks a complete run: a partitioned run's manifest.json, or an unpartitioned
-    export's single CSV written straight into the YYYYMMDD-YYYYMMDD folder."""
-    if blob_name.endswith("/manifest.json"):
+def is_run_trigger(blob_name: str, prefix: str) -> bool:
+    """A blob that marks a complete run under the export root: a partitioned run's manifest.json,
+    or an unpartitioned export's single CSV written straight into the month folder."""
+    folder = month_folder(blob_name, prefix)
+    if folder is None:
+        return False
+    rest = blob_name[len(prefix) + len(folder) + 1:]
+    if rest.rsplit("/", 1)[-1] == "manifest.json":
         return True
-    folder, _, file = blob_name.rpartition("/")
-    return file.lower().endswith((".csv", ".csv.gz")) and bool(re.search(r"(?:^|/)\d{8}-\d{8}$", folder))
+    return "/" not in rest and rest.lower().endswith((".csv", ".csv.gz")) and not _PART_FILE_RE.match(rest)
 
 
-def describe_run(source: Source, trigger_name: str, source_modified: str) -> RunInfo:
-    """The parts of one finished run. Azure writes manifest.json after every data part."""
-    month = month_of(trigger_name)
-    if not month:
-        raise ValueError(f"No YYYYMMDD-YYYYMMDD folder in {trigger_name}")
-    generation = generation_for(trigger_name, source_modified)
-    if not trigger_name.endswith("/manifest.json"):
-        return RunInfo(trigger_name, month, [trigger_name], generation, source_modified)
-
-    run_dir = trigger_name.rsplit("/", 1)[0] + "/"
-    listed = sorted(
-        n for n in source.list(run_dir)
-        if n.rsplit("/", 1)[0] + "/" == run_dir and n.lower().endswith((".csv", ".csv.gz"))
-    )
-    declared, expected_rows = _read_manifest(source, trigger_name)
-    if declared is not None:
-        missing = sorted(set(declared) - set(listed))
-        if missing:
-            raise ValueError(f"Manifest lists parts that are not present: {missing}")
-        parts = sorted(declared)
-    else:
-        parts = listed
-    if not parts:
-        raise ValueError(f"No CSV parts next to {trigger_name}")
-    return RunInfo(trigger_name, month, parts, generation, source_modified, expected_rows)
+def generation_for(trigger: str, source_modified: datetime) -> str:
+    """Same source run -> same generation, so a redelivered event republishes identically."""
+    return hashlib.sha256(f"{trigger}|{source_modified.isoformat()}".encode()).hexdigest()[:20]
 
 
-def _read_manifest(source: Source, manifest_name: str) -> tuple[list[str] | None, int | None]:
-    """(part names, total dataRowCount) the manifest declares; None for what it does not carry."""
+def describe_run(source: Source, trigger: str, source_modified: datetime, prefix: str) -> RunInfo:
+    folder = month_folder(trigger, prefix)
+    if folder is None:
+        raise ValueError(f"{trigger} is not under {prefix}<single-month YYYYMMDD-YYYYMMDD folder>/")
+    month = folder[:6]
+    generation = generation_for(trigger, source_modified)
+    if trigger.rsplit("/", 1)[-1] != "manifest.json":
+        return RunInfo(trigger, month, [trigger], generation, source_modified)
+
+    run_dir = trigger.rsplit("/", 1)[0]
+    declared, expected_rows = _read_manifest(source, trigger, run_dir)
+    listed = set(source.list(run_dir + "/"))
+    missing = sorted(set(declared) - listed)
+    if missing:
+        raise ValueError(f"Manifest lists parts that are not present: {missing}")
+    return RunInfo(trigger, month, sorted(declared), generation, source_modified, expected_rows)
+
+
+def _read_manifest(source: Source, manifest_name: str, run_dir: str) -> tuple[list[str], int]:
+    """(part names, total dataRowCount). Anything unexpected fails the run: no unchecked publish."""
     try:
         with source.open(manifest_name) as fh:
             manifest = json.load(fh)
-        blobs = manifest.get("blobs") or []
+        blobs = manifest["blobs"]
         names = [b["blobName"] for b in blobs]
-    except (KeyError, TypeError, ValueError, AttributeError):
-        log.warning("Manifest %s is not in the expected shape; using the folder listing", manifest_name)
-        return None, None
+    except (KeyError, TypeError, ValueError) as e:
+        raise ValueError(f"Manifest {manifest_name} is unreadable or has no blobs list: {e!r}") from e
+    if not names:
+        raise ValueError(f"Manifest {manifest_name} lists no data blobs")
     rows = manifest.get("dataRowCount")
     if not isinstance(rows, int):
         counts = [b.get("dataRowCount") for b in blobs]
-        rows = sum(counts) if counts and all(isinstance(c, int) for c in counts) else None
+        if not all(isinstance(c, int) for c in counts):
+            raise ValueError(f"Manifest {manifest_name} has no dataRowCount to check the run against")
+        rows = sum(counts)
     # blobName is container-relative; keep the run-relative tail in case a prefix differs.
-    run_dir = manifest_name.rsplit("/", 1)[0]
-    return ([run_dir + "/" + n.rsplit("/", 1)[-1] for n in names] or None), rows
+    return [f"{run_dir}/{n.rsplit('/', 1)[-1]}" for n in names], rows
 
 
-def _text_rows(raw: io.BufferedIOBase, name: str) -> Iterator[list[str]]:
+def _text_rows(raw: BinaryIO, name: str) -> Iterator[list[str]]:
     stream = gzip.GzipFile(fileobj=raw, mode="rb") if name.lower().endswith(".gz") else raw
     text = io.TextIOWrapper(stream, encoding="utf-8-sig", newline="")
     yield from csv.reader(text)
@@ -143,6 +202,8 @@ class _PartWriter:
 
     def _roll(self) -> None:
         self.close()
+        if len(self.paths) >= MAX_PARTS:
+            raise ValueError(f"{self.subscription} needs more than {MAX_PARTS} parts; raise ROWS_PER_PART")
         path = os.path.join(self.workdir, f"{self.subscription}_{len(self.paths):04d}.csv.gz")
         self._fh = io.TextIOWrapper(gzip.open(path, "wb"), encoding="utf-8", newline="")
         self._writer = csv.writer(self._fh)
@@ -163,8 +224,8 @@ class _PartWriter:
             self._fh = self._writer = None
 
 
-def split_run(source: Source, parts: Iterable[str], workdir: str) -> SplitResult:
-    """Stream every part once; write one gzip CSV set per subscription, same header as the source."""
+def split_run(source: Source, parts: Iterable[str], workdir: str, subscriptions: dict[str, str]) -> SplitResult:
+    """Stream every part once; write one gzip CSV set per allowed subscription, same header as the source."""
     writers: dict[str, _PartWriter] = {}
     result = SplitResult()
     header: list[str] | None = None
@@ -187,13 +248,17 @@ def split_run(source: Source, parts: Iterable[str], workdir: str) -> SplitResult
                 for row in rows:
                     if not row:
                         continue
-                    sub = row[sub_idx].strip().lower() if sub_idx < len(row) else ""
-                    if not _GUID_RE.match(sub):
+                    raw_sub = row[sub_idx].strip() if sub_idx < len(row) else ""
+                    if not _GUID_RE.match(raw_sub):
                         result.rows_without_subscription += 1
+                        continue
+                    sub = subscriptions.get(raw_sub.lower())
+                    if sub is None:
+                        result.rows_not_allowed += 1
                         continue
                     w = writers.get(sub)
                     if w is None:
-                        w = writers[sub] = _PartWriter(workdir, sub, header)
+                        w = writers[sub] = _PartWriter(workdir, sub.lower(), header)
                     w.write(row)
     finally:
         for w in writers.values():
@@ -204,45 +269,60 @@ def split_run(source: Source, parts: Iterable[str], workdir: str) -> SplitResult
     return result
 
 
-def destination_paths(tenant: str, sub: str, month: str, generation: str, count: int) -> tuple[list[str], str]:
+def destination_paths(tenant: str, sub: str, month: str, generation: str, count: int) -> tuple[list[str], str, str]:
+    """(part names, pointer name, generations prefix) of one subscription-month."""
     if not _GENERATION_RE.match(generation):
         raise ValueError(f"Generation {generation!r} must be letters, digits and hyphens")
     base = f"{tenant}/{sub}/{month}"
-    parts = [
-        f"{base}/{GENERATIONS}/{COST_TYPE}/{generation}/{COST_TYPE}_part_{i:04d}.csv.gz"
-        for i in range(count)
-    ]
-    return parts, f"{base}/{COST_TYPE}/{POINTER}"
+    generations = f"{base}/{GENERATIONS}/{COST_TYPE}/"
+    parts = [f"{generations}{generation}/{COST_TYPE}_part_{i:04d}.csv.gz" for i in range(count)]
+    return parts, f"{base}/{COST_TYPE}/{POINTER}", generations
 
 
-def publish(dest: Destination, tenant: str, run: RunInfo, split: SplitResult) -> dict[str, str]:
-    """Upload each subscription's parts, then its pointer. Returns subscription -> outcome."""
+def _parse_time(value: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value) if value else None
+    except ValueError:
+        return None
+
+
+def publish(dest: Destination, cfg: Config, run: RunInfo, split: SplitResult,
+            renew: Callable[[], None] = lambda: None) -> dict[str, str]:
+    """Per subscription: upload parts (immutable), then switch the pointer only if unchanged since read."""
     outcomes: dict[str, str] = {}
     for sub, local_parts in sorted(split.files.items()):
-        part_names, pointer_name = destination_paths(tenant, sub, run.month, run.generation, len(local_parts))
-        current = _read_json(dest, pointer_name)
+        part_names, pointer_name, generations = destination_paths(
+            cfg.tenant, sub, run.month, run.generation, len(local_parts))
+        data, etag = dest.read(pointer_name)
+        current = _load_pointer(data, pointer_name)
         if current and current.get("generation") == run.generation:
             outcomes[sub] = "already published"
             continue
-        if current and (current.get("source_modified") or "") > run.source_modified:
-            outcomes[sub] = f"skipped: pointer holds newer run {current.get('source_modified')}"
+        live_time = _parse_time((current or {}).get("source_modified"))
+        if live_time and live_time > run.source_modified:
+            outcomes[sub] = f"skipped: pointer holds newer run {live_time.isoformat()}"
             continue
         for local, remote in zip(local_parts, part_names):
+            renew()
             with open(local, "rb") as fh:
-                dest.upload(remote, fh.read(), overwrite=True)
-        dest.upload(pointer_name, json.dumps({
+                dest.put_part(remote, fh)  # same generation -> same bytes; an existing part is kept
+        renew()
+        body = json.dumps({
             "generation": run.generation,
             "parts": part_names,
-            "source": run.manifest_name,
-            "source_modified": run.source_modified,
+            "source": run.trigger,
+            "source_modified": run.source_modified.isoformat(),
             "published_at": datetime.now(timezone.utc).isoformat(),
-        }).encode(), overwrite=True)
+        }).encode()
+        if not dest.put_pointer(pointer_name, body, etag):
+            outcomes[sub] = "skipped: pointer changed during publish; the next event re-evaluates"
+            continue
         outcomes[sub] = f"published {len(part_names)} part(s), {split.rows[sub]} rows"
+        _prune(dest, generations, run.generation, (current or {}).get("generation"))
     return outcomes
 
 
-def _read_json(dest: Destination, name: str) -> dict | None:
-    data = dest.read(name)
+def _load_pointer(data: bytes | None, name: str) -> dict | None:
     if data is None:
         return None
     try:
@@ -252,33 +332,53 @@ def _read_json(dest: Destination, name: str) -> dict | None:
         return None
 
 
-def process_manifest(source: Source, dest: Destination, tenant: str, manifest_name: str,
-                     source_modified: str, allowed_subscriptions: set[str] | None = None) -> dict:
+def _prune(dest: Destination, generations: str, published: str, replaced: str | None) -> None:
+    """Delete generations created before the published one, except the one it replaced (a load may be reading it).
+    Age is the storage service's creation time, one clock for every writer."""
+    try:
+        by_generation: dict[str, list[BlobInfo]] = {}
+        for blob in dest.list(generations):
+            by_generation.setdefault(blob.name[len(generations):].split("/", 1)[0], []).append(blob)
+        ours = by_generation.get(published)
+        if not ours:
+            return
+        cutoff = min(b.created for b in ours)
+        for generation, blobs in by_generation.items():
+            if generation in (published, replaced) or max(b.created for b in blobs) >= cutoff:
+                continue
+            for blob in blobs:
+                dest.delete(blob.name)
+    except Exception as e:  # pruning is housekeeping; a failure must not fail a finished publish
+        log.warning("Could not prune old generations under %s: %r", generations, e)
+
+
+def process_manifest(source: Source, dest: Destination, cfg: Config, trigger: str,
+                     source_modified: datetime) -> dict:
     """Whole pipeline for one finished export run."""
-    run = describe_run(source, manifest_name, source_modified)
-    with tempfile.TemporaryDirectory(prefix="ea-split-") as workdir:
-        split = split_run(source, run.parts, workdir)
-        read_rows = sum(split.rows.values()) + split.rows_without_subscription
-        if run.expected_rows is not None and read_rows != run.expected_rows:
-            raise ValueError(f"Read {read_rows} rows but the manifest declares {run.expected_rows}; nothing published")
-        if allowed_subscriptions is not None:
-            dropped = sorted(set(split.files) - allowed_subscriptions)
-            for sub in dropped:
-                split.files.pop(sub)
-            if dropped:
-                log.info("Not sending %d subscription(s) outside the allowlist", len(dropped))
-        outcomes = publish(dest, tenant, run, split)
+    run = describe_run(source, trigger, source_modified, cfg.source_prefix)
+    with dest.lock(f"{cfg.tenant}/{LOCKS}/{COST_TYPE}.lock") as renew:
+        with tempfile.TemporaryDirectory(prefix="ea-split-") as workdir:
+            split = split_run(source, run.parts, workdir, cfg.subscriptions)
+            if run.expected_rows is not None and split.rows_read != run.expected_rows:
+                raise ValueError(
+                    f"Read {split.rows_read} rows but the manifest declares {run.expected_rows}; nothing published")
+            if split.rows_without_subscription:
+                log.error("%d row(s) have no SubscriptionId and will not be sent", split.rows_without_subscription)
+            absent = sorted(s for s in cfg.subscriptions.values() if s not in split.files)
+            if absent:
+                log.warning("Allowed subscription(s) with no rows in this run (their last snapshot stays): %s", absent)
+            outcomes = publish(dest, cfg, run, split, renew)
     summary = {
-        "manifest": manifest_name,
+        "trigger": trigger,
         "month": run.month,
         "generation": run.generation,
         "source_parts": len(run.parts),
-        "rows_read": read_rows,
+        "rows_read": split.rows_read,
         "manifest_rows": run.expected_rows,
-        "subscriptions": outcomes,
         "rows_without_subscription": split.rows_without_subscription,
+        "rows_not_allowed": split.rows_not_allowed,
+        "subscriptions_absent": absent,
+        "subscriptions": outcomes,
     }
-    if split.rows_without_subscription:
-        log.warning("%d row(s) had no SubscriptionId and were not sent", split.rows_without_subscription)
     log.info("Run summary: %s", json.dumps(summary))
     return summary

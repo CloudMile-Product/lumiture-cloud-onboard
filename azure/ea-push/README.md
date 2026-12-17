@@ -9,42 +9,44 @@ The standard [Azure onboarding](../README.md) lets LumiTure copy your cost expor
 - your export storage account blocks access from outside your network, or
 - you export at **EA enrollment (billing account) scope**, so one export covers every subscription.
 
-You deploy a small Azure Function in your own tenant. Each time your daily Cost Management export finishes, the Function splits it by subscription and uploads the result to the LumiTure Blob container LumiTure gives you. You own and run the Function; LumiTure only receives the files.
+You deploy a small Azure Function in your own tenant. Each time your daily Cost Management export finishes, the Function splits it by subscription and uploads the subscriptions you agreed with LumiTure to the Blob container LumiTure gives you. You own and run the Function; LumiTure only receives the files.
 
 ## How it works
 
 ```
 Cost Management export ──► your storage account ──(Event Grid: BlobCreated)──► your Function
                                                                                    │
-                                     split by SubscriptionId, upload, then publish │
+                       keep allowed subscriptions, split by SubscriptionId, upload │
                                                                                    ▼
                                                               LumiTure Blob container
 ```
 
-1. Azure writes the export run. A **partitioned** run writes its data parts and then `manifest.json`; an **unpartitioned** run writes one CSV.
-2. The Function acts only on the event that means the run is complete: `manifest.json`, or the single CSV. Events for individual data parts are ignored.
-3. It reads every part once and writes one gzip CSV set per subscription, with the original header.
-4. For a partitioned run it checks that the rows read add up to the manifest's `dataRowCount`. If they don't, it publishes nothing.
-5. Per subscription, it uploads all parts first and writes the `_current.json` pointer last, so LumiTure never reads a half-written month.
+1. Azure writes the export run under the export's root folder (`SOURCE_PREFIX`). A **partitioned** run writes its data parts and then `manifest.json`; an **unpartitioned** run writes one CSV.
+2. The Function acts only on the blob that means a run of that export is complete: `manifest.json`, or the single CSV, inside a single-month `YYYYMMDD-YYYYMMDD` folder under `SOURCE_PREFIX`. Data parts, other exports in the same container (amortized, FOCUS) and other storage accounts are ignored.
+3. For a partitioned run, the manifest must list its parts and their row count. If it is unreadable, a part is missing, or the rows read do not add up to `dataRowCount`, nothing is published and the run fails.
+4. Only rows of subscriptions in `ALLOWED_SUBSCRIPTION_IDS` are sent. Each one gets a gzip CSV set with the original header.
+5. Per subscription, it uploads all parts first and switches the `_current.json` pointer last, so LumiTure never reads a half-written month. Published parts are never rewritten.
 
-Each upload is a full month-to-date snapshot that replaces the previous one. A repeated event republishes nothing, and an older run never overwrites a newer one.
+Each upload is a full month-to-date snapshot that replaces the previous one. One run at a time is processed per tenant (a lease on a lock blob); the pointer is switched only if nobody changed it since it was read; a repeated event republishes nothing; and an older run never replaces a newer one. Older snapshots are deleted after a new one is published, except the one it replaced.
 
 ## What LumiTure provides
 
 | Item | Used as |
 |---|---|
-| Storage account name | `LUMITURE_STORAGE_ACCOUNT` |
-| Container name | `LUMITURE_CONTAINER` |
-| Identity allowed to write to it | `LUMITURE_AUTH_TENANT_ID`, `LUMITURE_AUTH_CLIENT_ID`, plus `LUMITURE_AUTH_CLIENT_SECRET` or `LUMITURE_AUTH_CERT_PATH` |
+| Storage account and container | `LUMITURE_STORAGE_ACCOUNT`, `LUMITURE_CONTAINER` |
+| An identity for **your tenant only** | `LUMITURE_AUTH_TENANT_ID`, `LUMITURE_AUTH_CLIENT_ID`, `LUMITURE_AUTH_CLIENT_SECRET` |
+| Your tenant ID and subscription IDs **exactly as LumiTure registered them** | `CUSTOMER_TENANT_ID`, `ALLOWED_SUBSCRIPTION_IDS` |
+
+The identity is issued per customer. LumiTure grants it write access to the container only under your tenant's folder (`<tenant ID>/`), with an attribute-based access condition, so it cannot read or change any other customer's data. Writing anywhere else is denied by Azure, not by this code.
 
 ## What LumiTure needs from you
 
-- Your **tenant ID** (`CUSTOMER_TENANT_ID`).
-- The list of **subscription IDs** to include. LumiTure registers each one before data can load, and only reads subscriptions it has registered.
+- Your **tenant ID**.
+- The list of **subscription IDs** to include. LumiTure registers each one and only loads registered subscriptions. Subscriptions not on the list never leave your tenant.
 
 ## Prerequisites
 
-- A Cost Management export with: type **Actual cost**, **Daily**, **Month-to-date**, format **CSV**. Partitioning on is recommended.
+- A Cost Management export with: type **Actual cost**, **Daily**, **Month-to-date**, format **CSV**. Partitioning on is recommended. Note its storage account, container and root folder.
 - At enrollment scope, an account that is allowed to create exports on that enrollment.
 - Rights to create a Function App, a role assignment and an Event Grid subscription in your subscription.
 - Outbound HTTPS from the Function to `<LUMITURE_STORAGE_ACCOUNT>.blob.core.windows.net`.
@@ -59,40 +61,45 @@ LOCATION=<region, e.g. eastasia>
 EXPORT_ACCOUNT=<storage account the export writes to>
 EXPORT_RG=<its resource group>
 EXPORT_CONTAINER=<container the export writes to>
+SOURCE_PREFIX=<export root folder + export name, e.g. cost/daily-actual-cost/>
 FN=<globally unique Function App name>
 FN_STORAGE=<new storage account name for the Function host>
 
 git clone https://github.com/CloudMile-Product/lumiture-cloud-onboard.git
 cd lumiture-cloud-onboard/azure/ea-push
 
-# 1. Function App (Flex Consumption, Python) with a managed identity
+# 0. Resource providers (once per subscription; no-op if already registered)
+az provider register -n Microsoft.Web --wait
+az provider register -n Microsoft.EventGrid --wait
+
+# 1. Function App (Flex Consumption, Python 3.12) with a managed identity
 az group create -n $RG -l $LOCATION
 az storage account create -n $FN_STORAGE -g $RG -l $LOCATION --sku Standard_LRS --allow-blob-public-access false
 az functionapp create -g $RG -n $FN --storage-account $FN_STORAGE \
   --flexconsumption-location $LOCATION --runtime python --runtime-version 3.12
 PRINCIPAL=$(az functionapp identity assign -g $RG -n $FN --query principalId -o tsv)
 
-# 2. Let the Function read the export
+# 2. Let the Function read the export container (container scope only)
 EXPORT_ID=$(az storage account show -n $EXPORT_ACCOUNT -g $EXPORT_RG --query id -o tsv)
 az role assignment create --assignee-object-id $PRINCIPAL --assignee-principal-type ServicePrincipal \
-  --role "Storage Blob Data Reader" --scope $EXPORT_ID
+  --role "Storage Blob Data Reader" --scope "$EXPORT_ID/blobServices/default/containers/$EXPORT_CONTAINER"
 
-# 3. Settings (values from LumiTure, plus your tenant ID)
-az functionapp config appsettings set -g $RG -n $FN --settings \
-  SOURCE_CONTAINER=$EXPORT_CONTAINER \
-  CUSTOMER_TENANT_ID=<your tenant ID> \
+# 3. Settings. The secret is read without echo, so it stays out of shell history.
+read -rsp "Client secret from LumiTure: " LT_SECRET; echo
+az functionapp config appsettings set -g $RG -n $FN -o none --settings \
+  SOURCE_ACCOUNT=$EXPORT_ACCOUNT SOURCE_CONTAINER=$EXPORT_CONTAINER SOURCE_PREFIX=$SOURCE_PREFIX \
+  CUSTOMER_TENANT_ID=<from LumiTure> ALLOWED_SUBSCRIPTION_IDS=<from LumiTure, comma-separated> \
   LUMITURE_STORAGE_ACCOUNT=<from LumiTure> LUMITURE_CONTAINER=<from LumiTure> \
   LUMITURE_AUTH_TENANT_ID=<from LumiTure> LUMITURE_AUTH_CLIENT_ID=<from LumiTure> \
-  LUMITURE_AUTH_CLIENT_SECRET=<from LumiTure>
-# Optional: only send these subscriptions
-# az functionapp config appsettings set -g $RG -n $FN --settings ALLOWED_SUBSCRIPTION_IDS=<id1>,<id2>
+  LUMITURE_AUTH_CLIENT_SECRET="$LT_SECRET"
+unset LT_SECRET
 
 # 4. Deploy the code
 zip -q /tmp/ea-push.zip function_app.py splitter.py azure_io.py host.json requirements.txt
 az functionapp deployment source config-zip -g $RG -n $FN --src /tmp/ea-push.zip --build-remote true
 az functionapp function list -g $RG -n $FN --query '[].name' -o tsv   # expect .../on_export_blob
 
-# 5. Fire the Function when export blobs are created
+# 5. Fire the Function when blobs are created under the export root
 az eventgrid system-topic create -g $EXPORT_RG -n $EXPORT_ACCOUNT-topic \
   -l "$(az storage account show -n $EXPORT_ACCOUNT -g $EXPORT_RG --query location -o tsv)" \
   --topic-type Microsoft.Storage.StorageAccounts --source $EXPORT_ID
@@ -100,49 +107,68 @@ az eventgrid system-topic event-subscription create -g $EXPORT_RG --system-topic
   -n lumiture-ea-push --endpoint-type azurefunction \
   --endpoint "$(az functionapp show -g $RG -n $FN --query id -o tsv)/functions/on_export_blob" \
   --included-event-types Microsoft.Storage.BlobCreated \
-  --subject-begins-with /blobServices/default/containers/$EXPORT_CONTAINER/
+  --subject-begins-with "/blobServices/default/containers/$EXPORT_CONTAINER/blobs/$SOURCE_PREFIX"
 ```
 
-If the storage account already has an Event Grid system topic, reuse it in step 5 (an account can have only one): pass its name to `event-subscription create` and skip `system-topic create`.
+Notes:
 
-If your export storage account blocks public network access, the Function must reach it privately (VNet integration with a private endpoint on the storage account). That setup depends on your network and is not covered here.
+- If the storage account already has an Event Grid system topic, reuse it in step 5 (an account can have only one): pass its name to `event-subscription create` and skip `system-topic create`.
+- Instead of a plain app setting, you can keep the secret in Azure Key Vault and set `LUMITURE_AUTH_CLIENT_SECRET=@Microsoft.KeyVault(SecretUri=<secret URI>)`, after granting the Function's identity read access to that secret.
+- A run that fails (for example a manifest that does not add up) is retried by Event Grid with backoff. To keep events that exhaust their retries, add a dead-letter destination to the event subscription.
+- If your export storage account blocks public network access, the Function must reach it privately (VNet integration with a private endpoint on the storage account). That setup depends on your network and is not covered here.
+- If your enrollment spans several Entra tenants, tell LumiTure. Each subscription is stored under the tenant it is registered with, so deploy one Function per tenant, each with that tenant's ID and its own subscriptions.
 
 ## Verify
 
-After the next export run (or trigger one with **Run now** on the export), check the Function's log in Application Insights for `Run summary`. It lists each subscription with `published N part(s), M rows`, and `rows_without_subscription`. Then tell LumiTure the run time so they can confirm the data on their side.
+After the next export run (or trigger one with **Run now** on the export), check the Function's log in Application Insights for `Run summary`:
+
+| Field | Meaning |
+|---|---|
+| `subscriptions` | Per subscription: `published N part(s), M rows`, `already published`, or why it was skipped |
+| `rows_read` / `manifest_rows` | Must be equal for a partitioned run |
+| `rows_not_allowed` | Rows of subscriptions not in `ALLOWED_SUBSCRIPTION_IDS`; not sent |
+| `rows_without_subscription` | Rows with no `SubscriptionId`; not sent, and logged at **error** level. Set an alert on it. |
+| `subscriptions_absent` | Allowed subscriptions with no rows in this run |
+
+Then tell LumiTure the run time so they can confirm the data on their side.
 
 ## Run by hand or on a schedule
 
-`cli.py` runs the same code on one export run, for a first test or for a scheduled job instead of Event Grid:
+`cli.py` runs the same code on one export run, for a first test or for a scheduled job instead of Event Grid. It reads the same settings from the environment:
 
 ```bash
 pip install -r requirements.txt
-export CUSTOMER_TENANT_ID=... LUMITURE_STORAGE_ACCOUNT=... LUMITURE_CONTAINER=... \
-       LUMITURE_AUTH_TENANT_ID=... LUMITURE_AUTH_CLIENT_ID=... LUMITURE_AUTH_CLIENT_SECRET=...
+export SOURCE_ACCOUNT=... SOURCE_CONTAINER=... SOURCE_PREFIX=... CUSTOMER_TENANT_ID=... ALLOWED_SUBSCRIPTION_IDS=... \
+       LUMITURE_STORAGE_ACCOUNT=... LUMITURE_CONTAINER=... LUMITURE_AUTH_TENANT_ID=... LUMITURE_AUTH_CLIENT_ID=...
+read -rsp "Client secret: " LUMITURE_AUTH_CLIENT_SECRET; echo; export LUMITURE_AUTH_CLIENT_SECRET
 az login   # the source export is read with your az login (DefaultAzureCredential)
-python cli.py --account <export storage account> --container <export container> --prefix <export root folder>
+python cli.py                      # newest finished run under SOURCE_PREFIX
+python cli.py --trigger <path of a manifest.json or unpartitioned CSV>
 ```
-
-Without `--manifest` it picks the newest finished run under `--prefix`.
 
 ## What is sent
 
-Only the rows of the export, split per subscription, with the export's own columns. Rows that carry no `SubscriptionId` are not sent; the run summary counts them. With `ALLOWED_SUBSCRIPTION_IDS` set, only those subscriptions are sent.
+Only rows of the subscriptions in `ALLOWED_SUBSCRIPTION_IDS`, split per subscription, with the export's own columns. Rows that carry no `SubscriptionId` are not sent.
+
+## Limitations
+
+- **A subscription with no rows keeps its last snapshot.** If an allowed subscription disappears from a run, its previous month-to-date data stays in LumiTure until a run includes it again. The run summary lists it under `subscriptions_absent`.
+- Very large exports are not proven to fit the 10-minute timeout in `host.json`. Each run is spooled through the Function's temporary disk.
 
 ## Status
 
 Validated on 2026-12-17 against a real single-subscription export:
 
 - Both export formats: partitioned + gzip with `manifest.json`, and unpartitioned CSV.
-- Row count matched the manifest (218 = 218). A repeated run published nothing; an older run did not overwrite a newer one.
+- Row count matched the manifest (218 = 218). A repeated run published nothing; an older run did not replace a newer one.
 - LumiTure's loader read the published files: same rows, columns matching its schema, same cost total as the source.
-- Event Grid → Function → publish, using a managed identity: published 3 seconds after the manifest landed.
+- Event Grid → Function → publish, using a managed identity: published about 3–10 seconds after the manifest landed. An amortized-cost run in the same container was ignored; older snapshots were pruned, keeping the replaced one; the lock was released after the run.
 
 Not yet validated:
 
 - A real multi-subscription EA enrollment export. Splitting by subscription is covered by unit tests only.
-- Writing to LumiTure's storage with an identity from another tenant.
-- Very large exports. `host.json` sets a 10-minute timeout.
+- Writing to LumiTure's storage with the per-customer identity from another tenant, under its access condition.
+- Very large exports.
 
 ## Tests
 
