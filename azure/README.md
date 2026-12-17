@@ -76,6 +76,7 @@ Good to know before running it:
 | `preflight.sh` | Read-only permission check to run before the session (see above) |
 | `tutorial.md` | Step-by-step Cloud Shell walkthrough (**optional** — `init.sh` is self-contained; read this only if you want each phase explained) |
 | `bicep/` | Bicep module — declarative alternative (same role grants + export + Event Grid). See `bicep/README.md`. |
+| `ea-push/` | **Preview.** Push mode for when LumiTure cannot read your export storage, or for an EA enrollment-scope export: an Azure Function you run splits each export by subscription and uploads it to LumiTure. See `ea-push/README.md`. |
 
 **Two ways to run the grant:** the **bash / Cloud Shell** flow above (zero-install, customer-driven) or the **Bicep module** in `bicep/` (for teams that prefer IaC / review-then-apply). Both grant the same roles, create the same exports, and emit the same wizard form values — and **both need the event-trigger URL** (`--event-trigger-url` / `eventTriggerUrl`) or billing data will not flow. Bicep additionally emits an `eventSubscriptionWired` output so you can confirm the data path was actually created.
 

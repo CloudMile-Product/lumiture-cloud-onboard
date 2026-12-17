@@ -101,6 +101,7 @@ echo "615766789ca84824223ae39270383fc043d0a59483639f0dc3b16e1048320f06  prefligh
 | `preflight.sh` | 介接前唯讀權限檢查（見上方） |
 | `tutorial.md` | Cloud Shell 側欄逐步導覽（**非必要步驟**） |
 | `bicep/` | Bicep 模組——宣告式替代方案（相同角色授權 + 匯出）。見 `bicep/README.md`。 |
+| `ea-push/` | **預覽版。** 推送模式：LumiTure 無法讀取貴司匯出 storage，或使用 EA 註冊帳戶層級匯出時使用。由貴司執行的 Azure Function 依訂閱拆分每次匯出並上傳給 LumiTure。見 `ea-push/README.zh-TW.md`。 |
 
 ## 兩種執行方式
 

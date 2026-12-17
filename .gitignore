@@ -1,2 +1,6 @@
 .local/
 *.log
+__pycache__/
+.pytest_cache/
+.venv/
+local.settings.json
