@@ -39,17 +39,26 @@ Cost Management 匯出 ──► 貴司 Storage Account ──(Event Grid: BlobC
 | 項目 | 設定名稱 |
 |---|---|
 | Storage Account 與 container | `LUMITURE_STORAGE_ACCOUNT`、`LUMITURE_CONTAINER` |
-| **只供貴司 tenant 使用**的身分 | `LUMITURE_AUTH_TENANT_ID`、`LUMITURE_AUTH_CLIENT_ID`、`LUMITURE_AUTH_CLIENT_SECRET` |
+| LumiTure 的 tenant ID | `LUMITURE_AUTH_TENANT_ID` |
+| 授予上傳身分（見下方）**只限貴司 tenant** 的寫入權限 | — |
 | **與 LumiTure 登錄內容完全一致**的 tenant ID 與訂閱 ID | `CUSTOMER_TENANT_ID`、`ALLOWED_SUBSCRIPTION_IDS` |
 
-此身分每個客戶各一個。LumiTure 授予它該 container 的 **Storage Blob Data Contributor**，並以屬性型存取條件，將 blob 路徑與列出（list）都限制在貴司 tenant 的資料夾（`<tenant ID>/`）。Function 在這個資料夾內會讀取、寫入、列出、刪除 blob，並對 lock blob 取得 lease。資料夾以外一律被 Azure 拒絕，而不是靠這支程式擋，因此無法讀取或變更其他客戶的資料。
+### 上傳身分
+
+請與 LumiTure 約定以下其中一種：
+
+- **貴司自己的應用程式（建議）。** 在貴司 Entra ID 註冊應用程式，支援的帳戶類型選**任何組織目錄中的帳戶（多租用戶）**，並建立 client secret，建議存放於貴司 Key Vault。只需將應用程式的**應用程式（用戶端）識別碼**提供給 LumiTure，secret 請勿提供。LumiTure 會將此應用程式加入其租用戶並授予下述權限。`LUMITURE_AUTH_CLIENT_ID` 填貴司應用程式的識別碼，`LUMITURE_AUTH_CLIENT_SECRET` 填貴司自己的 secret。兩家公司之間不需傳遞任何密碼，secret 也由貴司自行輪替。
+- **由 LumiTure 提供的身分。** 若貴司政策不允許多租用戶應用程式，LumiTure 會在其租用戶為貴司建立應用程式，並以安全管道（不透過 email）提供 `LUMITURE_AUTH_CLIENT_ID` 與 `LUMITURE_AUTH_CLIENT_SECRET`。
+
+無論哪一種，此身分都只用於貴司 tenant。LumiTure 授予它該 container 的 **Storage Blob Data Contributor**，並以屬性型存取條件，將 blob 路徑與列出（list）都限制在貴司 tenant 的資料夾（`<tenant ID>/`）。Function 在這個資料夾內會讀取、寫入、列出、刪除 blob，並對 lock blob 取得 lease。資料夾以外一律被 Azure 拒絕，而不是靠這支程式擋，因此無法讀取或變更其他客戶的資料。
 
 同一個訂閱只能使用推送模式或 LumiTure 標準的複製模式其中一種，不可同時使用，否則兩邊會互相覆蓋快照。若 LumiTure 先前已複製此訂閱，請先請 LumiTure 停用。Function 取代 LumiTure 複製程式寫入的快照時會記錄警告。
 
 ## 需要貴司提供
 
 - **Tenant ID**。
-- 要納入的**訂閱 ID 清單**。LumiTure 會登錄每個訂閱，只載入已登錄的訂閱。不在清單上的訂閱，資料不會離開貴司 tenant。
+- 要納入的**訂閱 ID 清單**。每個訂閱都需在貴司的 LumiTure 組織中登錄（**Authorization → Connect Azure**），只會載入已登錄的訂閱。不在清單上的訂閱，資料不會離開貴司 tenant。
+- 若採用上述建議做法，提供貴司應用程式的**應用程式（用戶端）識別碼**。
 
 ## 前置條件
 
@@ -92,13 +101,13 @@ az role assignment create --assignee-object-id $PRINCIPAL --assignee-principal-t
   --role "Storage Blob Data Reader" --scope "$EXPORT_ID/blobServices/default/containers/$EXPORT_CONTAINER"
 
 # 3. 設定。secret 以不回顯方式輸入，不會留在 shell 歷史紀錄。
-read -rsp "LumiTure 提供的 client secret: " LT_SECRET; echo
+read -rsp "上傳身分的 client secret: " LT_SECRET; echo
 [ -n "$LT_SECRET" ] || echo "secret 是空的：請重新執行 read 那一行再繼續"
 az functionapp config appsettings set -g $RG -n $FN -o none --settings \
   SOURCE_ACCOUNT=$EXPORT_ACCOUNT SOURCE_CONTAINER=$EXPORT_CONTAINER SOURCE_PREFIX=$SOURCE_PREFIX \
   CUSTOMER_TENANT_ID=<LumiTure 提供> ALLOWED_SUBSCRIPTION_IDS=<LumiTure 提供，逗號分隔> \
   LUMITURE_STORAGE_ACCOUNT=<LumiTure 提供> LUMITURE_CONTAINER=<LumiTure 提供> \
-  LUMITURE_AUTH_TENANT_ID=<LumiTure 提供> LUMITURE_AUTH_CLIENT_ID=<LumiTure 提供> \
+  LUMITURE_AUTH_TENANT_ID=<LumiTure 提供> LUMITURE_AUTH_CLIENT_ID=<上傳身分的用戶端識別碼> \
   LUMITURE_AUTH_CLIENT_SECRET="$LT_SECRET"
 unset LT_SECRET
 
@@ -177,11 +186,12 @@ python cli.py --trigger <manifest.json 或未分割 CSV 的路徑>
 - Event Grid → Function → 發布（managed identity）：manifest 寫入後約 3–10 秒完成發布。同一 container 的 amortized 匯出被略過；舊快照已清除並保留被取代的那一份；執行結束後 lock 已釋放。
 - 匯出的資料檔被記錄為 `Not a finished run`；重送已發布的匯出（以及排程模式的 CLI）直接依執行紀錄回應 `already published`，沒有下載匯出檔。
 - 客戶專屬身分：service principal 具該 container 的 Storage Blob Data Contributor，存取條件限制在 `<tenant ID>/`。透過 `cli.py` 完成發布、重送與清理；讀取、覆寫、刪除、lease 或列出其他資料夾、列出整個 container、寫入 container 根目錄、寫入 `<tenant ID>-other/`，都被 Azure 拒絕（403）。
+- 多租用戶應用程式搭配自己的 secret，以 `az ad sp create --id <app ID>` 加入 storage 端並授予相同角色與條件：允許與拒絕的結果相同，`cli.py` 也以它完成發布。應用程式與 storage 位於同一個 tenant。
 
 尚未驗證：
 
 - 真實的多訂閱 EA 註冊帳戶匯出。依訂閱拆分目前只有單元測試涵蓋。
-- 由其他 Entra tenant 使用同一身分（上述測試在同一個 tenant 內進行）。
+- 由一個 Entra tenant 的身分寫入另一個 tenant 的 storage（上述兩項測試都在同一個 tenant 內進行）。
 - 非常大的匯出檔。
 
 ## 測試
