@@ -2,13 +2,28 @@
 
 from __future__ import annotations
 
-import io
+import logging
 import os
 import tempfile
+import threading
+import time
+from contextlib import contextmanager
+from datetime import datetime
+from typing import BinaryIO, Callable, Iterator
 
-from azure.core.exceptions import ResourceNotFoundError
-from azure.identity import CertificateCredential, ClientSecretCredential, DefaultAzureCredential
+from azure.core import MatchConditions
+from azure.core.exceptions import AzureError, HttpResponseError, ResourceExistsError, ResourceNotFoundError
+from azure.identity import ClientSecretCredential, DefaultAzureCredential
 from azure.storage.blob import BlobServiceClient, ContainerClient
+
+from splitter import BlobInfo, Config, LockBusy, parse_config
+
+log = logging.getLogger("ea_export_push")
+
+LOCK_LEASE_SECONDS = 60
+LOCK_RENEW_SECONDS = 20
+LOCK_WAIT_SECONDS = 20  # below Event Grid's delivery timeout, so a busy lock fails fast and is redelivered
+LOCK_POLL_SECONDS = 3
 
 
 class BlobSource:
@@ -20,40 +35,115 @@ class BlobSource:
     def list(self, prefix: str) -> list[str]:
         return [b.name for b in self.container.list_blobs(name_starts_with=prefix)]
 
-    def open(self, name: str) -> io.BufferedIOBase:
+    def open(self, name: str) -> BinaryIO:
         # Spool to disk so a large part never sits in memory whole.
         tmp = tempfile.TemporaryFile()
         self.container.get_blob_client(name).download_blob(max_concurrency=4).readinto(tmp)
         tmp.seek(0)
         return tmp
 
-    def modified(self, name: str) -> str:
-        return self.container.get_blob_client(name).get_blob_properties().last_modified.isoformat()
+    def modified(self, name: str) -> datetime:
+        return self.container.get_blob_client(name).get_blob_properties().last_modified
 
 
 class BlobDestination:
-    """LumiTure's container. Writes need Storage Blob Data Contributor on the tenant's folder."""
+    """LumiTure's container. The identity LumiTure issues can write only under this tenant's prefix."""
 
     def __init__(self, container: ContainerClient):
         self.container = container
 
-    def upload(self, name: str, data: bytes, overwrite: bool = True) -> None:
-        self.container.get_blob_client(name).upload_blob(data, overwrite=overwrite)
-
-    def read(self, name: str) -> bytes | None:
+    def read(self, name: str) -> tuple[bytes | None, str | None]:
         try:
-            return self.container.get_blob_client(name).download_blob().readall()
+            downloader = self.container.get_blob_client(name).download_blob()
         except ResourceNotFoundError:
-            return None
+            return None, None
+        return downloader.readall(), downloader.properties.etag
+
+    def put_part(self, name: str, data: BinaryIO) -> bool:
+        try:
+            self.container.get_blob_client(name).upload_blob(data, overwrite=False, max_concurrency=4)
+        except ResourceExistsError:
+            return False  # a published part is never rewritten under a reader
+        return True
+
+    def put_pointer(self, name: str, data: bytes, etag: str | None) -> bool:
+        blob = self.container.get_blob_client(name)
+        try:
+            if etag is None:
+                blob.upload_blob(data, overwrite=False)
+            else:
+                blob.upload_blob(data, overwrite=True, etag=etag, match_condition=MatchConditions.IfNotModified)
+        except HttpResponseError as e:
+            if e.status_code in (409, 412):
+                return False
+            raise
+        return True
+
+    def list(self, prefix: str) -> list[BlobInfo]:
+        return [BlobInfo(b.name, b.creation_time) for b in self.container.list_blobs(name_starts_with=prefix)]
+
+    def delete(self, name: str) -> None:
+        try:
+            self.container.delete_blob(name)
+        except ResourceNotFoundError:
+            pass
+
+    @contextmanager
+    def lock(self, name: str) -> Iterator[Callable[[], None]]:
+        """Hold a lease on name for the whole run; yields renew(), which fails if the lease was lost."""
+        blob = self.container.get_blob_client(name)
+        try:
+            blob.upload_blob(b"", overwrite=False)
+        except HttpResponseError as e:
+            if e.status_code not in (409, 412):  # already exists, possibly leased
+                raise
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        while True:
+            try:
+                lease = blob.acquire_lease(lease_duration=LOCK_LEASE_SECONDS)
+                break
+            except HttpResponseError as e:
+                if e.status_code != 409:
+                    raise
+                if time.monotonic() >= deadline:
+                    raise LockBusy(name) from e
+                time.sleep(LOCK_POLL_SECONDS)
+
+        stop = threading.Event()
+        keeper = threading.Thread(target=_keep_renewing, args=(lease, stop, name), daemon=True)
+        keeper.start()
+
+        def renew() -> None:
+            try:
+                lease.renew()
+            except HttpResponseError as e:
+                raise LockBusy(f"lost the lease on {name}: {e}") from e
+
+        try:
+            yield renew
+        finally:
+            stop.set()
+            keeper.join(timeout=LOCK_RENEW_SECONDS)
+            try:
+                lease.release()
+            except AzureError as e:
+                log.warning("Could not release %s (it expires on its own): %s", name, e)
+
+
+def _keep_renewing(lease, stop: threading.Event, name: str) -> None:
+    while not stop.wait(LOCK_RENEW_SECONDS):
+        try:
+            lease.renew()
+        except AzureError as e:
+            log.warning("Could not renew %s: %s", name, e)
 
 
 def _destination_credential():
     tenant = os.getenv("LUMITURE_AUTH_TENANT_ID")
     client = os.getenv("LUMITURE_AUTH_CLIENT_ID")
-    if tenant and client and os.getenv("LUMITURE_AUTH_CERT_PATH"):
-        return CertificateCredential(tenant, client, os.environ["LUMITURE_AUTH_CERT_PATH"])
-    if tenant and client and os.getenv("LUMITURE_AUTH_CLIENT_SECRET"):
-        return ClientSecretCredential(tenant, client, os.environ["LUMITURE_AUTH_CLIENT_SECRET"])
+    secret = os.getenv("LUMITURE_AUTH_CLIENT_SECRET")
+    if tenant and client and secret:
+        return ClientSecretCredential(tenant, client, secret)
     return DefaultAzureCredential()
 
 
@@ -69,6 +159,9 @@ def build_clients(source_account: str, source_container: str) -> tuple[BlobSourc
     )
 
 
-def allowed_subscriptions() -> set[str] | None:
-    raw = os.getenv("ALLOWED_SUBSCRIPTION_IDS", "").strip()
-    return {s.strip().lower() for s in raw.split(",") if s.strip()} or None
+def load_config() -> Config:
+    return parse_config(
+        os.getenv("CUSTOMER_TENANT_ID", ""),
+        os.getenv("SOURCE_PREFIX", ""),
+        os.getenv("ALLOWED_SUBSCRIPTION_IDS", ""),
+    )
