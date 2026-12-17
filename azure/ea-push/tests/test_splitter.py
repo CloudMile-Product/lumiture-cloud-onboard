@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import splitter
-from splitter import BlobInfo, LockBusy, parse_config, process_manifest
+from splitter import BlobInfo, LockBusy, PointerConflict, parse_config, process_manifest
 
 TENANT = "1111aaaa-2222-3333-4444-5555bbbbcccc"
 SUB_A = "aaaaaaaa-0000-0000-0000-000000000001"
@@ -245,6 +245,7 @@ def test_missing_subscription_column_fails():
     ({"blobs": [{"blobName": f"{RUN}/part_0_0001.csv.gz"}]}, "no dataRowCount"),
     ({}, "no blobs list"),
     ({"dataRowCount": 0, "blobs": []}, "lists no data blobs"),
+    ({"dataRowCount": True, "blobs": [{"blobName": f"{RUN}/part_0_0001.csv.gz"}]}, "no dataRowCount"),
 ])
 def test_bad_manifest_publishes_nothing(manifest, match):
     dest = MemDest()
@@ -268,9 +269,79 @@ def test_redelivery_is_idempotent_and_older_run_does_not_overwrite():
     dest = MemDest()
     process_manifest(_source(), dest, CFG, MANIFEST, T0)
     again = process_manifest(_source(), dest, CFG, MANIFEST, T0)
-    assert set(again["subscriptions"].values()) == {"already published"}
+    assert again["subscriptions"] == "already published"
     older = process_manifest(_source(), dest, CFG, MANIFEST, T0 - timedelta(microseconds=500))
+    assert older["subscriptions"].startswith("skipped: a newer run")
+
+
+class CountingSource(MemSource):
+    def __init__(self, blobs):
+        super().__init__(blobs)
+        self.opened = []
+
+    def open(self, name):
+        self.opened.append(name)
+        return super().open(name)
+
+
+def test_redelivered_event_downloads_no_data_and_takes_no_lock():
+    dest = MemDest()
+    process_manifest(_source(), dest, CFG, MANIFEST, T0)
+    src = CountingSource(_source().blobs)
+    dest.locked = True  # another run holds the lock: a done run must not wait for it
+    assert process_manifest(src, dest, CFG, MANIFEST, T0)["subscriptions"] == "already published"
+    assert src.opened == [MANIFEST]
+
+
+def test_per_subscription_check_still_guards_without_a_run_record():
+    dest = MemDest()
+    process_manifest(_source(), dest, CFG, MANIFEST, T0)
+
+    def drop_run_record():
+        for name in [n for n in dest.blobs if "/_runs/" in n]:
+            dest.blobs.pop(name); dest.etags.pop(name)
+
+    drop_run_record()
+    again = process_manifest(_source(), dest, CFG, MANIFEST, T0)
+    assert set(again["subscriptions"].values()) == {"already published"}
+    drop_run_record()
+    older = process_manifest(_source(), dest, CFG, MANIFEST, T0 - timedelta(seconds=1))
     assert all(v.startswith("skipped: pointer holds newer run") for v in older["subscriptions"].values())
+
+
+def test_same_timestamp_runs_are_ordered_by_name():
+    dest = MemDest()
+    run_b = f"{PREFIX}20261201-20261231/run-b"
+    process_manifest(_source(run=run_b), dest, CFG, f"{run_b}/manifest.json", T0)
+    run_a = f"{PREFIX}20261201-20261231/run-a"
+    out = process_manifest(_source(run=run_a), dest, CFG, f"{run_a}/manifest.json", T0)
+    assert out["subscriptions"].startswith("skipped: a newer run")
+    assert _pointer(dest, SUB_A)["source"] == f"{run_b}/manifest.json"
+
+
+def test_pointer_written_by_lumiture_copier_is_replaced_with_a_warning(caplog):
+    dest = MemDest()
+    name = f"{TENANT}/{SUB_A}/202612/daily-actual-cost/_current.json"
+    dest._put(name, json.dumps({"generation": "copier1", "parts": [], "source": [["x", "e"]]}).encode())
+    process_manifest(_source(), dest, CFG, MANIFEST, T0)
+    assert _pointer(dest, SUB_A)["source"] == MANIFEST
+    assert "do not run both" in caplog.text
+
+
+def test_lease_is_renewed_while_splitting(monkeypatch):
+    def renewals(tick_rows):
+        monkeypatch.setattr(splitter, "TICK_ROWS", tick_rows)
+        ticks = []
+
+        class RenewDest(MemDest):
+            @contextmanager
+            def lock(self, name):
+                yield lambda: ticks.append(1)
+
+        process_manifest(_source(), RenewDest(), CFG, MANIFEST, T0)
+        return len(ticks)
+
+    assert renewals(1) - renewals(10**9) == 5  # one per row read while splitting
 
 
 def test_older_run_losing_a_race_does_not_replace_the_newer_pointer():
@@ -289,9 +360,25 @@ def test_older_run_losing_a_race_does_not_replace_the_newer_pointer():
             return super().put_pointer(name, data, etag)
 
     dest = RacingDest()
-    older = process_manifest(_source(), dest, CFG, MANIFEST, T0)
-    assert older["subscriptions"][SUB_A].startswith("skipped: pointer changed")
+    with pytest.raises(PointerConflict):  # failing makes Event Grid redeliver instead of dropping the run
+        process_manifest(_source(), dest, CFG, MANIFEST, T0)
     assert _pointer(dest, SUB_A)["source"] == f"{newer_run}/manifest.json"
+    redelivered = process_manifest(_source(), dest, CFG, MANIFEST, T0)
+    assert redelivered["subscriptions"].startswith("skipped: a newer run")
+
+
+def test_conflict_does_not_stop_other_subscriptions():
+    class OneConflict(MemDest):
+        def put_pointer(self, name, data, etag):
+            if f"/{SUB_A}/" in name and "/_current.json" in name:
+                return False
+            return super().put_pointer(name, data, etag)
+
+    dest = OneConflict()
+    with pytest.raises(PointerConflict, match=SUB_A):
+        process_manifest(_source(), dest, CFG, MANIFEST, T0)
+    assert _pointer(dest, SUB_B)["source"] == MANIFEST
+    assert not any("/_runs/" in n for n in dest.blobs)  # not recorded as done, so the retry runs
 
 
 def test_published_part_is_never_rewritten():
@@ -311,6 +398,21 @@ def test_old_generations_are_pruned_keeping_the_replaced_one():
         gens.append(_pointer(dest, SUB_A)["generation"])
     left = {n.split("/")[5] for n in dest.blobs if "/_generations/" in n and f"/{SUB_A}/" in n}
     assert left == {gens[1], gens[2]}
+
+
+def test_prune_does_nothing_once_someone_else_published():
+    dest = MemDest()
+    pointer = f"{TENANT}/{SUB_A}/202612/daily-actual-cost/_current.json"
+    generations = f"{TENANT}/{SUB_A}/202612/_generations/daily-actual-cost/"
+    for g in ("g0", "g1", "g2"):
+        dest._put(f"{generations}{g}/daily-actual-cost_part_0001.csv.gz", b"x")
+    dest._put(pointer, json.dumps({"generation": "g2"}).encode())  # a newer run already took over
+    before = set(dest.blobs)
+    splitter._prune(dest, pointer, generations, "g1", None)
+    assert set(dest.blobs) == before
+    dest._put(pointer, json.dumps({"generation": "g1"}).encode())
+    splitter._prune(dest, pointer, generations, "g1", None)  # still live: g0 goes
+    assert not any("/g0/" in n for n in dest.blobs)
 
 
 def test_busy_lock_fails_so_the_event_is_redelivered():
@@ -337,6 +439,7 @@ def test_busy_lock_fails_so_the_event_is_redelivered():
     ("cost/daily-focus-cost/20261201-20261231/run/manifest.json", False),
     (f"{PREFIX}notamonth/a.csv", False),
     ("cost/daily-ACTUAL-cost/20261201-20261231/run/manifest.json", False),  # same length, other root
+    (f"{PREFIX}20261201-20261231/run/_manifest.json", True),     # same rule as LumiTure's copier
 ])
 def test_run_trigger(name, expected):
     assert splitter.is_run_trigger(name, PREFIX) is expected
@@ -349,6 +452,7 @@ def test_run_trigger(name, expected):
     (TENANT, "", SUB_A, "SOURCE_PREFIX is required"),
     (TENANT, PREFIX, "", "ALLOWED_SUBSCRIPTION_IDS is required"),
     (TENANT, PREFIX, f"{SUB_A},nope", "non-GUID"),
+    (TENANT, PREFIX, f"{SUB_A},{SUB_A.upper()}", "more than once"),
 ])
 def test_config_is_validated(tenant, prefix, subs, match):
     with pytest.raises(ValueError, match=match):
@@ -361,16 +465,20 @@ def test_prefix_gets_a_trailing_slash():
 
 # --- Function event filter ---------------------------------------------------
 
-def _event(path, container="export-src", account="custexport01"):
+def _event(path, container="export-src", account="custexport01", api="PutBlob"):
     return SimpleNamespace(
         subject=f"/blobServices/default/containers/{container}/blobs/{path}",
         topic=f"/subscriptions/x/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/{account}",
+        get_json=lambda: {"api": api},
     )
 
 
 @pytest.mark.parametrize("event,expected", [
     (_event(MANIFEST), MANIFEST),
     (_event(MANIFEST, account="CustExport01"), MANIFEST),
+    (_event(MANIFEST, container="Export-Src"), MANIFEST),
+    (_event(MANIFEST, api="CreateFile"), None),                  # hierarchical namespace: empty file first
+    (_event(MANIFEST, api="FlushWithClose"), MANIFEST),
     (_event(f"{RUN}/part_0_0001.csv.gz"), None),
     (_event(MANIFEST, container="other"), None),
     (_event(MANIFEST, account="someoneelse"), None),
@@ -378,5 +486,42 @@ def _event(path, container="export-src", account="custexport01"):
     (SimpleNamespace(subject="garbage", topic="garbage"), None),
 ])
 def test_function_only_acts_on_finished_runs_of_the_configured_export(event, expected):
-    function_app = pytest.importorskip("function_app")
+    import function_app
     assert function_app.target_of(event, "custexport01", "export-src", PREFIX) == expected
+
+
+def test_non_trigger_under_the_prefix_is_logged(caplog):
+    import function_app
+    caplog.set_level("INFO")
+    assert function_app.target_of(_event(f"{RUN}/part_0_0001.csv.gz"), "custexport01", "export-src", PREFIX) is None
+    assert "Not a finished run" in caplog.text
+
+
+# --- CLI scheduled mode ------------------------------------------------------
+
+def test_scheduled_cli_takes_the_newest_run_of_each_month():
+    stamps = {
+        f"{PREFIX}20261101-20261130/r1/manifest.json": T0 - timedelta(days=20),
+        f"{PREFIX}20261101-20261130/r2/manifest.json": T0 - timedelta(days=15),  # November's final export
+        f"{PREFIX}20261201-20261231/r3/manifest.json": T0 - timedelta(days=1),
+        f"{PREFIX}20261201-20261231/r4/manifest.json": T0,
+        f"{PREFIX}20261201-20261231/r4/part_0_0001.csv.gz": T0 + timedelta(hours=1),
+    }
+    assert splitter.latest_runs_per_month(stamps, stamps.__getitem__, PREFIX) == [
+        f"{PREFIX}20261101-20261130/r2/manifest.json", f"{PREFIX}20261201-20261231/r4/manifest.json"]
+
+
+# --- destination credential ----------------------------------------------------
+
+def test_missing_secret_fails_instead_of_sending_another_identity(monkeypatch):
+    import azure_io
+    monkeypatch.setenv("LUMITURE_AUTH_TENANT_ID", TENANT)
+    monkeypatch.setenv("LUMITURE_AUTH_CLIENT_ID", SUB_A)
+    monkeypatch.setenv("LUMITURE_AUTH_CLIENT_SECRET", "")
+    monkeypatch.delenv("LUMITURE_AUTH_USE_DEFAULT_CREDENTIAL", raising=False)
+    with pytest.raises(RuntimeError, match="LUMITURE_AUTH_CLIENT_SECRET"):
+        azure_io._destination_credential()
+    monkeypatch.setenv("LUMITURE_AUTH_CLIENT_SECRET", "s3cret")
+    assert type(azure_io._destination_credential()).__name__ == "ClientSecretCredential"
+    monkeypatch.setenv("LUMITURE_AUTH_USE_DEFAULT_CREDENTIAL", "true")
+    assert type(azure_io._destination_credential()).__name__ == "DefaultAzureCredential"

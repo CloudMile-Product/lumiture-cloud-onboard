@@ -1,7 +1,7 @@
 """Process one export run by hand, or on a schedule: python cli.py [--trigger <blob path>]
 
-Reads the same settings as the Function from the environment. Without --trigger it picks the
-newest finished run under SOURCE_PREFIX.
+Reads the same settings as the Function from the environment. Without --trigger it processes the
+newest finished run of each month under SOURCE_PREFIX, so a previous month's final export is not missed.
 """
 
 import argparse
@@ -10,7 +10,7 @@ import logging
 import os
 
 from azure_io import build_clients, load_config
-from splitter import is_run_trigger, process_manifest
+from splitter import is_run_trigger, latest_runs_per_month, process_manifest
 
 
 def main() -> None:
@@ -22,16 +22,16 @@ def main() -> None:
 
     cfg = load_config()
     source, dest = build_clients(os.environ["SOURCE_ACCOUNT"], os.environ["SOURCE_CONTAINER"])
-    trigger = args.trigger
-    if not trigger:
-        runs = [n for n in source.list(cfg.source_prefix) if is_run_trigger(n, cfg.source_prefix)]
-        if not runs:
+    if args.trigger:
+        if not is_run_trigger(args.trigger, cfg.source_prefix):
+            raise SystemExit(f"{args.trigger} is not a finished run under {cfg.source_prefix!r}")
+        triggers = [args.trigger]
+    else:
+        triggers = latest_runs_per_month(source.list(cfg.source_prefix), source.modified, cfg.source_prefix)
+        if not triggers:
             raise SystemExit(f"No finished export run under {cfg.source_prefix!r}")
-        trigger = max(runs, key=source.modified)
-    elif not is_run_trigger(trigger, cfg.source_prefix):
-        raise SystemExit(f"{trigger} is not a finished run under {cfg.source_prefix!r}")
-    print(json.dumps(process_manifest(source, dest, cfg, trigger, source.modified(trigger)), indent=2))
-
+    for trigger in triggers:
+        print(json.dumps(process_manifest(source, dest, cfg, trigger, source.modified(trigger)), indent=2))
 
 if __name__ == "__main__":
     main()
