@@ -31,7 +31,7 @@ For GCP send the two BigQuery exports, not a FOCUS file. Avro (not CSV) keeps ne
 - **History.** How many past months exist depends on the cloud: a new AWS export may not contain earlier months; Azure can re-run an export for up to 13 past months in the portal; when a GCP billing export is first enabled it is backfilled to the start of the previous month (multi-region dataset) or starts on the enable day (single region), so an export that has been running for a while already holds older months (a new one can take up to five days to finish backfilling), and GCP pricing is never backfilled. Check with LumiTure what you can supply before you export.
 - **When a month is ready.** Cloud exports restate a month until it closes (Azure and AWS files are month-to-date, GCP rows can arrive late: in one test month just under 0.1% of the rows arrived 12 or more days after their usage day). Send a month once it has closed and your invoice is final.
 - **Sending a month again.** Tell LumiTure before you resend anything. Sending the same set of files again is harmless. What goes wrong is a resend with different file names or fewer files: the files left over from the earlier send are loaded together with the new ones, and costs are counted twice without any error.
-- **Where to run it.** The scripts need `bash` and `curl`. On Windows, use AWS CloudShell, Azure Cloud Shell or Google Cloud Shell.
+- **Where to run it.** The scripts need `bash` and `curl`; [`gcp-export-run.sh`](gcp-export-run.sh) also needs the Google Cloud SDK (`bq`, `gsutil`) and `python3`, which Cloud Shell has. On Windows, use AWS CloudShell, Azure Cloud Shell or Google Cloud Shell.
 
 ## Get the upload script
 
@@ -74,3 +74,4 @@ LumiTure gives you the details privately; nothing about LumiTure's storage is pu
 | [`aws-export.example.json`](aws-export.example.json) | A complete AWS Data Exports request to copy: FOCUS 1.0 (replace `YOUR_BUCKET` first) |
 | [`aws-cur2-export.example.json`](aws-cur2-export.example.json) | The same for CUR 2.0 (replace `YOUR_BUCKET` first) |
 | [`upload.sh`](upload.sh) | Uploads one file to a signed URL. Embeds no credentials; the URL is the credential |
+| [`gcp-export-run.sh`](gcp-export-run.sh) | Exports one GCP billing or pricing run, with its manifest, for a recurring feed (see [`gcp.md`](gcp.md#for-a-recurring-feed)) |
