@@ -74,3 +74,4 @@ LumiTure gives you the details privately; nothing about LumiTure's storage is pu
 | [`aws-export.example.json`](aws-export.example.json) | A complete AWS Data Exports request to copy: FOCUS 1.0 (replace `YOUR_BUCKET` first) |
 | [`aws-cur2-export.example.json`](aws-cur2-export.example.json) | The same for CUR 2.0 (replace `YOUR_BUCKET` first) |
 | [`upload.sh`](upload.sh) | Uploads one file to a signed URL. Embeds no credentials; the URL is the credential |
+| [`gcp-export-run.sh`](gcp-export-run.sh) | Exports one GCP billing or pricing run, with its manifest, for a recurring feed (see [`gcp.md`](gcp.md#for-a-recurring-feed)) |

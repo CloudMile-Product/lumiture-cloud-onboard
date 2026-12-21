@@ -75,7 +75,15 @@ The copy happens inside Cloud Storage, so nothing is downloaded: in a test, 41 f
 - **Use `gsutil cp`, not `gcloud storage cp`.** This is deliberate, although `gcloud storage` is the newer tool: the identity may create objects but not read them, and `gcloud storage cp` reads the destination first, so it stops with a `storage.objects.get` permission error. Do not replace the command above with it.
 - **A folder can be sent once.** The identity cannot overwrite, so sending the same file names again fails with a `storage.objects.delete` permission error. To resend, tell LumiTure first: a new `RUN_DATE` folder has different file names, so LumiTure removes the earlier folder before you send it, or both are loaded and costs are counted twice (see [Sending a month again](README.md#before-you-start)).
 
-This was tested with the identity and the destination in one project, so a grant across organizations has not been exercised.
+This was first tested with the identity and the destination in one project. A grant to a service account from a project outside any organization was then tested as well, and the identity could create objects at the destination but not list, read, overwrite or delete them.
+
+**If `gsutil` is not available**, an identity that may only create objects can still upload through the Cloud Storage JSON API, one file per request, with `ifGenerationMatch=0` so that an existing object is never replaced (a second send of the same name returns HTTP 412):
+
+```bash
+curl -sS -X POST -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+  -H 'Content-Type: application/octet-stream' --data-binary @part-000000000000.avro \
+  "https://storage.googleapis.com/upload/storage/v1/b/DESTINATION_BUCKET/o?uploadType=media&ifGenerationMatch=0&name=URL_ENCODED_OBJECT_NAME"
+```
 
 ### One file at a time
 
@@ -83,4 +91,22 @@ Download into a **fresh local folder** (`gcloud storage cp -r gs://YOUR_BUCKET/l
 
 ## For a recurring feed
 
-Agree the window with LumiTure first. Billing rows can arrive late ([Google](https://docs.cloud.google.com/billing/docs/how-to/export-data-bigquery-tables)) and pricing gains a new daily snapshot each day, so a plain "rows since the last send" can both miss and repeat data. Send pricing by day partition.
+Billing rows can arrive late ([Google](https://docs.cloud.google.com/billing/docs/how-to/export-data-bigquery-tables)) and pricing gains a new snapshot every day, so a recurring feed is cut by **`export_time`**, the time Google wrote each row, not by usage date. Each send is a **run**: the rows whose `export_time` falls in a window `(from, to]`, plus a small manifest that says what the run holds. LumiTure loads a run only once its manifest has arrived, and **replaces** the window with that run's rows, so sending a window again (or an overlapping one) does not count anything twice.
+
+[`gcp-export-run.sh`](gcp-export-run.sh) does the export and writes the manifest. Run it once for billing and once for pricing, from Cloud Shell or any shell with the Google Cloud SDK:
+
+```bash
+./gcp-export-run.sh --kind billing \
+  --table PROJECT.DATASET.gcp_billing_export_resource_v1_BILLING_ACCOUNT_ID \
+  --billing-account XXXXXX-XXXXXX-XXXXXX --bucket YOUR_BUCKET --location DATASET_LOCATION \
+  --from 2026-12-01T00:00:00Z --to 2026-12-08T00:00:00Z
+./gcp-export-run.sh --kind pricing --table PROJECT.DATASET.cloud_pricing_export ...   # same window
+```
+
+It prints the two commands that send the run: the data files first, then the manifest, renamed to `_manifest.json`. **Send the manifest last**: LumiTure reads a run as soon as its manifest is there.
+
+- **Windows.** Start each run where the previous one ended (`--from` = the last `--to`). A gap is never filled, and an overlap is harmless. To pick up late rows, re-send a recent window: the newer run replaces it. `--to` defaults to now.
+- **Pricing.** Send pricing for every day you send billing: LumiTure matches each day's usage to that day's price list, and a day with no pricing has no list prices.
+- **The run id** is the time the script ran (`YYYYMMDDTHHMMSSZ`). LumiTure loads runs in that order, so do not rename the folders.
+- **Billing account.** The script keeps only the rows of the billing account you name, so one run never mixes accounts.
+- **One-time import.** A first run that covers your whole history works the same way: set `--from` to before your oldest row.

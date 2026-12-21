@@ -74,3 +74,4 @@ curl -fsSLO https://raw.githubusercontent.com/CloudMile-Product/lumiture-cloud-o
 | [`aws-export.example.json`](aws-export.example.json) | 完整的 AWS Data Exports 請求範例：FOCUS 1.0（請先替換 `YOUR_BUCKET`） |
 | [`aws-cur2-export.example.json`](aws-cur2-export.example.json) | 同上，CUR 2.0 版（請先替換 `YOUR_BUCKET`） |
 | [`upload.sh`](upload.sh) | 把一個檔案上傳到簽名網址。不內嵌任何憑證；網址本身就是憑證 |
+| [`gcp-export-run.sh`](gcp-export-run.sh) | 定期傳送 GCP 資料時，匯出一次 billing 或 pricing 並產生 manifest（見 [`gcp.md`](gcp.md#for-a-recurring-feed)，英文） |
