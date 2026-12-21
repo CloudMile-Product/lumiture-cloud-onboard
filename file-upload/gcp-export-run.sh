@@ -5,10 +5,10 @@
 #       --billing-account XXXXXX-XXXXXX-XXXXXX --bucket YOUR_BUCKET --location LOCATION \
 #       --from 2026-10-01T00:00:00Z [--to 2026-12-01T00:00:00Z]
 #
-# Selects the rows whose export_time is in (from, to]. --to defaults to now. Writes the Avro files to
-#   gs://YOUR_BUCKET/lumiture/<billing account>/<kind>/<run id>/part-*.avro
-# and the manifest next to that folder (not inside it), so you can send it last:
-#   gs://YOUR_BUCKET/lumiture/<billing account>/<kind>/<run id>.manifest.json
+# Selects the rows whose export_time is in (from, to]. Without --to, the window ends at the newest
+# export_time already in the table, so it never closes over rows Google has not written yet; use that
+# value as the next run's --from. Writes the run to
+#   gs://YOUR_BUCKET/lumiture/<billing account>/<kind>/<run id>/part-*.avro and _manifest.json
 # Needs bq and gsutil (Google Cloud SDK) and python3. Run it once per kind.
 set -euo pipefail
 
@@ -33,39 +33,45 @@ done
 ba="$(printf '%s' "$ba" | tr '[:lower:]' '[:upper:]')"
 [[ "$ba" =~ ^[0-9A-F]{6}-[0-9A-F]{6}-[0-9A-F]{6}$ ]] || { echo "--billing-account must look like XXXXXX-XXXXXX-XXXXXX" >&2; exit 2; }
 
-# Normalise both bounds to UTC ISO 8601. The run id is the current UTC time, so a re-export of the
-# same window gets a new id; LumiTure replaces that window, it does not count it twice.
-read -r from to run_id < <(python3 - "$from" "${to:-}" <<'PY'
+# Bounds are UTC ISO 8601; a time without an offset is read as UTC. The run id is the current UTC
+# time, so a re-export of the same window gets a new id: LumiTure replaces the window, it does not
+# count it twice.
+utc() {
+  python3 - "$1" <<'PY'
 import sys
 from datetime import datetime, timezone
-def parse(s):
-    d = datetime.fromisoformat(s.replace('Z', '+00:00'))
-    return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).replace(microsecond=0)
-f = parse(sys.argv[1])
-t = parse(sys.argv[2]) if sys.argv[2] else datetime.now(timezone.utc).replace(microsecond=0)
-if f >= t:
-    sys.exit('--from must be before --to')
-now = datetime.now(timezone.utc)
-print(f.strftime('%Y-%m-%dT%H:%M:%SZ'), t.strftime('%Y-%m-%dT%H:%M:%SZ'), now.strftime('%Y%m%dT%H%M%SZ'))
+d = datetime.fromisoformat(sys.argv[1].strip().replace(' UTC', '').replace('Z', '+00:00').replace(' ', 'T'))
+d = d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+print(d.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ'))
 PY
-)
-
-[[ -n "${run_id:-}" ]] || exit 2
-
+}
+from="$(utc "$from")"
+run_id="$(date -u +%Y%m%dT%H%M%SZ)"
 project="${table%%.*}"
-run_prefix="gs://${bucket}/lumiture/${ba}/${kind}/${run_id}"
-manifest_uri="${run_prefix}.manifest.json"
-if gsutil ls "${run_prefix}/" >/dev/null 2>&1 || gsutil -q stat "$manifest_uri" 2>/dev/null; then
-  echo "${run_prefix} already exists (two runs in the same second). Run it again." >&2
-  exit 1
-fi
 
-# Ingestion-time partitioned tables (no partition field): prune from one day before --from.
+# Ingestion-time partitioned tables (no partition field): prune from one day before --from. Rows
+# still in the streaming buffer have no partition yet, so they are kept explicitly.
 # A table partitioned on a column is scanned in full; the export_time filter still selects the rows.
 partition_field="$(bq show --format=json "${table/./:}" | python3 -c 'import json,sys; print((json.load(sys.stdin).get("timePartitioning") or {}).get("field", ""))')"
 prune=''
 if [[ -z "$partition_field" ]]; then
-  prune="AND _PARTITIONTIME >= TIMESTAMP_SUB(TIMESTAMP_TRUNC(TIMESTAMP('${from}'), DAY), INTERVAL 1 DAY)"
+  prune="AND (_PARTITIONTIME >= TIMESTAMP_SUB(TIMESTAMP_TRUNC(TIMESTAMP('${from}'), DAY), INTERVAL 1 DAY) OR _PARTITIONTIME IS NULL)"
+fi
+
+if [[ -z "$to" ]]; then
+  to="$(bq query --project_id="$project" --location="$location" --use_legacy_sql=false --format=csv --quiet "
+SELECT FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', MAX(export_time)) FROM \`${table}\`
+WHERE billing_account_id = '${ba}' AND export_time > TIMESTAMP('${from}') ${prune}" | tail -n 1 | tr -d '"')"
+  [[ -n "$to" ]] || { echo "No rows with export_time after ${from} yet: nothing to send." >&2; exit 1; }
+else
+  to="$(utc "$to")"
+fi
+[[ "$from" < "$to" ]] || { echo "--from must be before --to" >&2; exit 2; }
+
+run_prefix="gs://${bucket}/lumiture/${ba}/${kind}/${run_id}"
+if gsutil ls "${run_prefix}/" >/dev/null 2>&1; then
+  echo "${run_prefix} already exists (two runs in the same second). Run it again." >&2
+  exit 1
 fi
 
 job_id="lumiture_export_${kind}_${run_id}_$RANDOM"
@@ -81,7 +87,9 @@ ORDER BY export_time" >/dev/null
 # Row and file counts come from the export job itself, so the manifest matches what was written.
 stats="$(bq show --format=json --project_id="$project" --location="$location" -j "$job_id")"
 files="$(gsutil ls "${run_prefix}/" | sed 's#.*/##' | grep -E '^part-.*\.avro$' || true)"
-python3 - "$ba" "$kind" "$run_id" "$from" "$to" "$stats" "$files" > /tmp/lumiture-manifest-$$.json <<'PY'
+manifest="$(mktemp)"
+trap 'rm -f "$manifest"' EXIT
+python3 - "$ba" "$kind" "$run_id" "$from" "$to" "$stats" "$files" > "$manifest" <<'PY'
 import json, sys
 ba, kind, run_id, frm, to, stats, files = sys.argv[1:]
 export = json.loads(stats)['statistics']['query'].get('exportDataStatistics', {})
@@ -95,18 +103,17 @@ print(json.dumps({'billing_account_id': ba, 'kind': kind, 'run_id': run_id,
                   'export_time_from': frm, 'export_time_to': to,
                   'row_count': rows, 'files': names}, indent=2))
 PY
-gsutil -q cp /tmp/lumiture-manifest-$$.json "$manifest_uri"
-rows="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["row_count"])' /tmp/lumiture-manifest-$$.json)"
+gsutil -q cp "$manifest" "${run_prefix}/_manifest.json"
+rows="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["row_count"])' "$manifest")"
 count="$(printf '%s\n' "$files" | grep -c . )"
-rm -f /tmp/lumiture-manifest-$$.json
 
 cat <<EOF
 
-Done: ${rows} rows in ${count} files.
-  files:    ${run_prefix}/
-  manifest: ${manifest_uri}
+Done: ${rows} rows in ${count} files, export_time (${from}, ${to}].
+  run: ${run_prefix}/
+  next run: --from ${to}
 
-Send it with the identity LumiTure granted (data files first, the manifest last):
+Send it with the identity LumiTure granted, data files first and the manifest last:
   gsutil -m -i SERVICE_ACCOUNT_EMAIL cp '${run_prefix}/part-*.avro' gs://LUMITURE_DESTINATION/${ba}/${kind}/${run_id}/
-  gsutil -i SERVICE_ACCOUNT_EMAIL cp '${manifest_uri}' gs://LUMITURE_DESTINATION/${ba}/${kind}/${run_id}/_manifest.json
+  gsutil -i SERVICE_ACCOUNT_EMAIL cp '${run_prefix}/_manifest.json' gs://LUMITURE_DESTINATION/${ba}/${kind}/${run_id}/
 EOF
