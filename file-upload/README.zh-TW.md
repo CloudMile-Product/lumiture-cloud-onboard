@@ -31,7 +31,7 @@ GCP 請送這兩份 BigQuery 匯出，而不是 FOCUS 檔。用 Avro 而非 CSV�
 - **歷史資料。** 各雲能提供多少過去月份不同：新建的 AWS 匯出可能不含更早的月份；Azure 可針對過去月份重跑匯出，入口網站最多 13 個月；GCP 帳單匯出在剛啟用時會回補到上個月初（multi-region dataset），或從啟用當天開始（單一 region），所以已運作一段時間的匯出本來就含有更早的月份；新匯出最多可能要五天才補完，而 GCP pricing 完全不回補。匯出前請先與 LumiTure 確認您能提供什麼。
 - **何時可以送某個月。** 雲端匯出在該月結束前會持續修正（Azure、AWS 的檔案是當月累計，GCP 的資料列可能延遲抵達：在一個測試月份中，略少於 0.1% 的資料列晚了 12 天以上才出現）。請在該月已結束、帳單定案後再送。
 - **重送某個月。** 要重送前請先告知 LumiTure。同一批檔案原樣重送不會有問題；會出錯的是檔名不同或檔案變少的重送：前一次留下的檔案會和新檔案一起被匯入，費用重複計算，而且不會出現任何錯誤。
-- **在哪裡執行。** 腳本需要 `bash` 與 `curl`。Windows 使用者請用 AWS CloudShell、Azure Cloud Shell 或 Google Cloud Shell。
+- **在哪裡執行。** 腳本需要 `bash` 與 `curl`；[`gcp-export-run.sh`](gcp-export-run.sh) 另需 Google Cloud SDK（`bq`、`gsutil`）與 `python3`，Google Cloud Shell 都已內建。Windows 使用者請用 AWS CloudShell、Azure Cloud Shell 或 Google Cloud Shell。
 
 ## 取得上傳腳本
 
