@@ -20,7 +20,7 @@ Use it for a **one-time import** of past months, or, if you can keep sending fil
 | Cloud | Export | Format | Guide |
 |---|---|---|---|
 | AWS | **CUR 2.0** and **FOCUS 1.0** exports (Data Exports) | Parquet | [`aws.md`](aws.md) |
-| Azure | **Cost and usage details (actual)** and **FOCUS** cost exports (Cost Management); actual cost is read from MCA billing accounts and CSP subscriptions today, see [`azure.md`](azure.md) | CSV (gzip optional) | [`azure.md`](azure.md) |
+| Azure | **Cost and usage details (actual)** and **FOCUS** cost exports (Cost Management); actual cost is read from MCA and EA billing accounts and CSP subscriptions, see [`azure.md`](azure.md) | CSV (gzip optional) | [`azure.md`](azure.md) |
 | GCP | **Detailed usage cost** and **Pricing** BigQuery exports (not a FOCUS file) | Avro | [`gcp.md`](gcp.md) |
 
 For GCP send the two BigQuery exports, not a FOCUS file. Avro (not CSV) keeps nested columns such as `labels`, `credits` and `project`. Resource utilization (rightsizing) data is **not** part of this path; the detailed usage cost export above is billing data and is included. Anomaly detection looks only at the most recent days, so a month uploaded after it has closed raises no alerts. LumiTag still groups an uploaded month in the cost views, but its value suggestions and preview cover only the last 30 days, so for a closed month you type the values yourself and the preview is empty.
