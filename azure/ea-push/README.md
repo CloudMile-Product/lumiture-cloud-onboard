@@ -81,7 +81,7 @@ The button opens a form in the Azure portal. One deployment creates everything: 
 - You are **Owner**, or Contributor plus Role Based Access Control Administrator, on the resource groups of the Function, the export storage account and the Key Vault. The template assigns roles in all three.
 - The export storage account, the Key Vault and the VNet (if you use one) are in the same subscription as the Function.
 - With a VNet, you also need `join` rights on both subnets, on the VNet when the template creates the DNS zone, and on the zone when you use an existing one. Network Contributor on the VNet and Private DNS Zone Contributor on the zone cover this.
-- The subscription has these resource providers registered: `Microsoft.App`, `Microsoft.Web`, `Microsoft.Storage`, `Microsoft.EventGrid`, `Microsoft.ManagedIdentity`, `Microsoft.Insights`, `Microsoft.OperationalInsights`, and `Microsoft.Network` with a VNet. Registering them needs rights on the subscription, not only on a resource group.
+- The subscription has these resource providers registered: `Microsoft.Web`, `Microsoft.Storage`, `Microsoft.EventGrid`, `Microsoft.ManagedIdentity`, `Microsoft.Insights`, `Microsoft.OperationalInsights`, and with a VNet also `Microsoft.App` and `Microsoft.Network`. Registering them needs rights on the subscription, not only on a resource group.
 - If your Azure Policy requires tags, deploy from the command line and pass `tags`: the form has no field for them.
 
 The button uses the released version `ea-push-v1.1.0`, not the latest code. To review the package first, download it from that release and compare it with the SHA-256 listed there. You can also host your own copy and pass its URL as `packageUri` on the command line. That URL must not contain a token (such as a SAS), because the deployment history shows it.
@@ -173,7 +173,7 @@ FOCUS_SOURCE_PREFIX=<the same for the FOCUS export, e.g. cost/daily-focus-cost/;
 FN=<globally unique Function App name>
 FN_STORAGE=<new storage account name for the Function host>
 
-git clone https://github.com/CloudMile-Product/lumiture-cloud-onboard.git
+git clone --branch ea-push-v1.1.0 --depth 1 https://github.com/CloudMile-Product/lumiture-cloud-onboard.git
 cd lumiture-cloud-onboard/azure/ea-push
 
 # 0. Resource providers (once per subscription; no-op if already registered)

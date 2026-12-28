@@ -86,6 +86,8 @@ param createExportPrivateEndpoint bool = true
 @description('Existing privatelink.blob.core.windows.net zone, already linked to the VNet. Empty: create the zone and link it.')
 param blobPrivateDnsZoneId string = ''
 
+func isGuid(id string) bool => join(map(split(id, '-'), part => string(length(part))), ',') == '8,4,4,4,12' && empty(filter(range(0, length(id)), i => !contains('0123456789abcdef-', toLower(substring(id, i, 1)))))
+
 var usePrivate = !empty(privateEndpointSubnetId)
 var hostStorageName = 'eapush${uniqueString(resourceGroup().id, toLower(functionAppName))}'
 var packageContainer = 'app-package'
@@ -96,7 +98,7 @@ var secretSetting = !empty(keyVaultName)
 
 // The Function rejects these on every run, so stop them before anything is created.
 var subscriptionIds = filter(split(replace(allowedSubscriptionIds, ' ', ''), ','), id => !empty(id))
-var allowedSetting = empty(subscriptionIds) || !empty(filter(subscriptionIds, id => length(id) != 36))
+var allowedSetting = empty(subscriptionIds) || contains(map(subscriptionIds, id => isGuid(id)), false)
   ? fail('allowedSubscriptionIds must be subscription IDs separated by commas.')
   : length(union(map(subscriptionIds, id => toLower(id)), [])) == length(subscriptionIds)
     ? join(subscriptionIds, ',')
@@ -106,9 +108,10 @@ var focusPath = startsWith(trim(focusSourcePrefix), '/') ? substring(trim(focusS
 var actualFolder = empty(actualPath) ? fail('sourcePrefix must name the folder of the export.') : endsWith(actualPath, '/') ? actualPath : '${actualPath}/'
 var focusFolder = empty(focusPath) || endsWith(focusPath, '/') ? focusPath : '${focusPath}/'
 // Blob paths are case-sensitive; startsWith() is not.
-var focusSetting = empty(focusFolder) || !(take(actualFolder, length(focusFolder)) == focusFolder || take(focusFolder, length(actualFolder)) == actualFolder)
+var focusSetting = empty(focusFolder) && !empty(trim(focusSourcePrefix)) ? fail('focusSourcePrefix must name the folder of the export, or be empty.') : empty(focusFolder) || !(take(actualFolder, length(focusFolder)) == focusFolder || take(focusFolder, length(actualFolder)) == actualFolder)
   ? focusFolder
   : fail('sourcePrefix and focusSourcePrefix must be separate folders.')
+var tenantSetting = isGuid(customerTenantId) ? customerTenantId : fail('customerTenantId must be a tenant ID.')
 var outboundSubnetId = usePrivate && (empty(functionSubnetId) || toLower(functionSubnetId) == toLower(privateEndpointSubnetId))
   ? fail('privateEndpointSubnetId needs functionSubnetId, and they must be two different subnets.')
   : functionSubnetId
@@ -288,7 +291,7 @@ resource app 'Microsoft.Web/sites@2024-04-01' = {
         { name: 'SOURCE_CONTAINER', value: exportContainerName }
         { name: 'SOURCE_PREFIX', value: actualFolder }
         { name: 'FOCUS_SOURCE_PREFIX', value: focusSetting }
-        { name: 'CUSTOMER_TENANT_ID', value: customerTenantId }
+        { name: 'CUSTOMER_TENANT_ID', value: tenantSetting }
         { name: 'ALLOWED_SUBSCRIPTION_IDS', value: allowedSetting }
         { name: 'LUMITURE_STORAGE_ACCOUNT', value: lumitureStorageAccount }
         { name: 'LUMITURE_CONTAINER', value: lumitureContainer }
