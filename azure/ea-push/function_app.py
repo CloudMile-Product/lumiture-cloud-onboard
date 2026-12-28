@@ -6,8 +6,8 @@ import re
 
 import azure.functions as func
 
-from azure_io import build_clients, load_config
-from splitter import is_run_trigger, process_manifest
+from azure_io import build_clients, load_configs
+from splitter import Config, config_for, process_manifest
 
 app = func.FunctionApp()
 
@@ -16,8 +16,9 @@ _SUBJECT_RE = re.compile(r"^/blobServices/default/containers/([^/]+)/blobs/(.+)$
 _ACCOUNT_RE = re.compile(r"/storageAccounts/([a-z0-9]{3,24})$", re.IGNORECASE)
 
 
-def target_of(event: func.EventGridEvent, source_account: str, source_container: str, prefix: str) -> str | None:
-    """The blob to process, or None when the event is not a finished run of the configured export."""
+def target_of(event: func.EventGridEvent, source_account: str, source_container: str,
+              configs: list[Config]) -> tuple[Config, str] | None:
+    """The export and the blob to process, or None when the event is not a finished run of a configured export."""
     m = _SUBJECT_RE.match(event.subject or "")
     acct = _ACCOUNT_RE.search(event.topic or "")
     if not m or not acct:
@@ -30,20 +31,22 @@ def target_of(event: func.EventGridEvent, source_account: str, source_container:
     if isinstance(data, dict) and data.get("api") == "CreateFile":
         return None  # hierarchical namespace: the empty file before its data; FlushWithClose follows
     blob = m.group(2)
-    if not is_run_trigger(blob, prefix):
+    cfg = config_for(configs, blob)
+    if cfg is None:
         # Data parts land here too; a wrong SOURCE_PREFIX shows up as only these lines.
-        logging.info("Not a finished run under %r: %s", prefix, blob)
+        logging.info("Not a finished run under %s: %s", [c.source_prefix for c in configs], blob)
         return None
-    return blob
+    return cfg, blob
 
 
 @app.event_grid_trigger(arg_name="event")
 def on_export_blob(event: func.EventGridEvent) -> None:
-    cfg = load_config()
+    configs = load_configs()
     account, container = os.environ["SOURCE_ACCOUNT"], os.environ["SOURCE_CONTAINER"]
-    blob = target_of(event, account, container, cfg.source_prefix)
-    if blob is None:
+    target = target_of(event, account, container, configs)
+    if target is None:
         return
+    cfg, blob = target
     source, dest = build_clients(account, container)
     # LockBusy, PointerConflict and every other failure raise, so Event Grid redelivers with backoff.
     process_manifest(source, dest, cfg, blob, source.modified(blob))

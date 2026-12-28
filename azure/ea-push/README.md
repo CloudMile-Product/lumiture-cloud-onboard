@@ -21,8 +21,8 @@ Cost Management export ──► your storage account ──(Event Grid: BlobCre
                                                               LumiTure Blob container
 ```
 
-1. Azure writes the export run under the export's root folder (`SOURCE_PREFIX`). A **partitioned** run writes its data parts and then `manifest.json`; an **unpartitioned** run writes one CSV.
-2. The Function acts only on the blob that means a run of that export is complete: `manifest.json`, or the single CSV, inside a single-month `YYYYMMDD-YYYYMMDD` folder under `SOURCE_PREFIX`. Data parts, other exports in the same container (amortized, FOCUS) and other storage accounts are ignored.
+1. Azure writes the export run under the export's root folder (`SOURCE_PREFIX`, or `FOCUS_SOURCE_PREFIX` for the FOCUS export). A **partitioned** run writes its data parts and then `manifest.json`; an **unpartitioned** run writes one CSV.
+2. The Function acts only on the blob that means a run of that export is complete: `manifest.json`, or the single CSV, inside a single-month `YYYYMMDD-YYYYMMDD` folder under that root. Data parts, other exports in the same container (such as amortized) and other storage accounts are ignored.
 3. For a partitioned run, the manifest must list its parts and their row count. If it is unreadable, a part is missing, or the rows read do not add up to `dataRowCount`, nothing is published and the run fails.
 4. Only rows of subscriptions in `ALLOWED_SUBSCRIPTION_IDS` are sent. Each one gets a gzip CSV set with the original header.
 5. Per subscription, it uploads all parts first and switches the `_current.json` pointer last, so LumiTure never reads a half-written month. Published parts are never rewritten.
@@ -62,6 +62,7 @@ Use push or LumiTure's standard copy for a subscription, never both: the two wou
 ## Prerequisites
 
 - A Cost Management export with: type **Actual cost**, **Daily**, **Month-to-date**, format **CSV**. Partitioning on is recommended. Note its storage account, container and root folder.
+- Recommended: a second export, type **Cost and usage details (FOCUS)**, with the same scope, schedule, format, storage account and container, but its own folder, e.g. `cost/daily-focus-cost/`. LumiTure's FOCUS views stay empty without it.
 - At enrollment scope, an account that is allowed to create exports on that enrollment.
 - Rights to create a Function App, a role assignment and an Event Grid subscription in your subscription.
 - Outbound HTTPS from the Function to `<LUMITURE_STORAGE_ACCOUNT>.blob.core.windows.net`.
@@ -77,6 +78,7 @@ EXPORT_ACCOUNT=<storage account the export writes to>
 EXPORT_RG=<its resource group>
 EXPORT_CONTAINER=<container the export writes to>
 SOURCE_PREFIX=<export root folder + export name, e.g. cost/daily-actual-cost/>
+FOCUS_SOURCE_PREFIX=<the same for the FOCUS export, e.g. cost/daily-focus-cost/; leave empty if you have none>
 FN=<globally unique Function App name>
 FN_STORAGE=<new storage account name for the Function host>
 
@@ -104,6 +106,7 @@ read -rsp "Client secret of the upload identity: " LT_SECRET; echo
 [ -n "$LT_SECRET" ] || echo "The secret is empty: run the read line again before continuing"
 az functionapp config appsettings set -g $RG -n $FN -o none --settings \
   SOURCE_ACCOUNT=$EXPORT_ACCOUNT SOURCE_CONTAINER=$EXPORT_CONTAINER SOURCE_PREFIX=$SOURCE_PREFIX \
+  FOCUS_SOURCE_PREFIX=$FOCUS_SOURCE_PREFIX \
   CUSTOMER_TENANT_ID=<from LumiTure> ALLOWED_SUBSCRIPTION_IDS=<from LumiTure, comma-separated> \
   LUMITURE_STORAGE_ACCOUNT=<from LumiTure> LUMITURE_CONTAINER=<from LumiTure> \
   LUMITURE_AUTH_TENANT_ID=<from LumiTure> LUMITURE_AUTH_CLIENT_ID=<upload identity client ID> \
@@ -115,7 +118,7 @@ zip -q /tmp/ea-push.zip function_app.py splitter.py azure_io.py host.json requir
 az functionapp deployment source config-zip -g $RG -n $FN --src /tmp/ea-push.zip --build-remote true
 az functionapp function list -g $RG -n $FN --query '[].name' -o tsv   # expect .../on_export_blob
 
-# 5. Fire the Function when blobs are created under the export root
+# 5. Fire the Function when blobs are created in the export container (it ignores everything but finished runs)
 az eventgrid system-topic create -g $EXPORT_RG -n $EXPORT_ACCOUNT-topic \
   -l "$(az storage account show -n $EXPORT_ACCOUNT -g $EXPORT_RG --query location -o tsv)" \
   --topic-type Microsoft.Storage.StorageAccounts --source $EXPORT_ID
@@ -123,7 +126,7 @@ az eventgrid system-topic event-subscription create -g $EXPORT_RG --system-topic
   -n lumiture-ea-push-$FN --endpoint-type azurefunction \
   --endpoint "$(az functionapp show -g $RG -n $FN --query id -o tsv)/functions/on_export_blob" \
   --included-event-types Microsoft.Storage.BlobCreated \
-  --subject-begins-with "/blobServices/default/containers/$EXPORT_CONTAINER/blobs/$SOURCE_PREFIX"
+  --subject-begins-with "/blobServices/default/containers/$EXPORT_CONTAINER/blobs/"
 ```
 
 Notes:
@@ -143,7 +146,8 @@ After the next export run (or trigger one with **Run now** on the export), check
 | `subscriptions` | Per subscription: `published N part(s), M rows`, `already published`, or why it was skipped. A single text instead (`already published`, or `skipped: a newer run ...`) when the run record showed there was nothing to do. |
 | `rows_read` / `manifest_rows` | Must be equal for a partitioned run |
 | `rows_not_allowed` | Rows of subscriptions not in `ALLOWED_SUBSCRIPTION_IDS`; not sent |
-| `rows_without_subscription` | Rows with no `SubscriptionId`; not sent, and logged at **error** level. Set an alert on it. |
+| `cost_type` | Which export this run belongs to: `daily-actual-cost` or `daily-focus-cost`. Expect one summary for each. |
+| `rows_without_subscription` | Rows with no subscription ID; not sent, and logged at **error** level. Set an alert on it. |
 | `subscriptions_absent` | Allowed subscriptions with no rows in this run |
 
 If there is no `Run summary` at all, look for `Not a finished run under ...` lines: they mean events arrive but `SOURCE_PREFIX` does not match where the export writes.
@@ -152,15 +156,15 @@ Then tell LumiTure the run time so they can confirm the data on their side.
 
 ## Run by hand or on a schedule
 
-`cli.py` runs the same code, for a first test or for a scheduled job instead of Event Grid. Without `--trigger` it processes the newest finished run of **each month** under `SOURCE_PREFIX`, so the previous month's final export (Azure restates the last month early in the next one) is not missed. Runs already published are answered from the run record without downloading. It reads the same settings from the environment, run in bash:
+`cli.py` runs the same code, for a first test or for a scheduled job instead of Event Grid. Without `--trigger` it processes the newest finished run of **each month**, for each configured export, so the previous month's final export (Azure restates the last month early in the next one) is not missed. Runs already published are answered from the run record without downloading. It reads the same settings from the environment, run in bash:
 
 ```bash
 pip install -r requirements.txt
-export SOURCE_ACCOUNT=... SOURCE_CONTAINER=... SOURCE_PREFIX=... CUSTOMER_TENANT_ID=... ALLOWED_SUBSCRIPTION_IDS=... \
+export SOURCE_ACCOUNT=... SOURCE_CONTAINER=... SOURCE_PREFIX=... FOCUS_SOURCE_PREFIX=... CUSTOMER_TENANT_ID=... ALLOWED_SUBSCRIPTION_IDS=... \
        LUMITURE_STORAGE_ACCOUNT=... LUMITURE_CONTAINER=... LUMITURE_AUTH_TENANT_ID=... LUMITURE_AUTH_CLIENT_ID=...
 read -rsp "Client secret: " LUMITURE_AUTH_CLIENT_SECRET; echo; export LUMITURE_AUTH_CLIENT_SECRET
 az login   # the source export is read with your az login; LumiTure's storage only with the identity above
-python cli.py                      # newest finished run of each month under SOURCE_PREFIX
+python cli.py                      # newest finished run of each month, for each export
 python cli.py --trigger <path of a manifest.json or unpartitioned CSV>
 ```
 
@@ -168,7 +172,7 @@ If any `LUMITURE_AUTH_*` value is missing, the Function and the CLI stop with an
 
 ## What is sent
 
-Only rows of the subscriptions in `ALLOWED_SUBSCRIPTION_IDS`, split per subscription, with the export's own columns. Rows that carry no `SubscriptionId` are not sent.
+Only rows of the subscriptions in `ALLOWED_SUBSCRIPTION_IDS`, split per subscription, with the export's own columns. Rows that carry no subscription ID are not sent.
 
 ## Limitations
 
@@ -189,6 +193,7 @@ Validated on 2026-12-17 against a real single-subscription export:
 
 Not yet validated:
 
+- The FOCUS export end to end. It is covered by unit tests only.
 - A real multi-subscription EA enrollment export. Splitting by subscription is covered by unit tests only.
 - An identity from one Entra tenant writing to storage in another (both tests above ran within one tenant).
 - Very large exports.
