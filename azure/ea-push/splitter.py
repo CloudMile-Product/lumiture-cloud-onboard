@@ -35,6 +35,7 @@ ROWS_PER_PART = 500_000
 MAX_PARTS = 9999  # the loader accepts a four-digit part index
 # Different columns per type, so a prefix that points at the wrong export fails instead of publishing.
 SUBSCRIPTION_HEADERS = {ACTUAL: ("subscriptionid", "subscriptionguid"), FOCUS: ("subaccountid",)}
+SUBSCRIPTION_COLUMN = {ACTUAL: "SubscriptionId", FOCUS: "SubAccountId"}  # for messages
 _MONTH_FOLDER_RE = re.compile(r"^(\d{8})-(\d{8})$")
 _GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _SUBSCRIPTION_RE = re.compile(r"^(?:/subscriptions/)?([0-9a-f-]{36})/?$", re.IGNORECASE)  # FOCUS uses the resource ID form
@@ -88,7 +89,8 @@ def parse_config(tenant: str, source_prefix: str, allowed_subscription_ids: str,
         raise ValueError("CUSTOMER_TENANT_ID must be a tenant GUID")
     prefix = (source_prefix or "").strip().lstrip("/")
     if not prefix:
-        raise ValueError("SOURCE_PREFIX is required, e.g. cost/daily-actual-cost/")
+        setting = "FOCUS_SOURCE_PREFIX" if cost_type == FOCUS else "SOURCE_PREFIX"
+        raise ValueError(f"{setting} is required and must name the export's folder, e.g. cost/{cost_type}/")
     if not prefix.endswith("/"):
         prefix += "/"
     subs = [s.strip() for s in (allowed_subscription_ids or "").split(",") if s.strip()]
@@ -296,8 +298,7 @@ def split_run(source: Source, parts: Iterable[str], workdir: str, subscriptions:
                     lowered = [h.strip().lower() for h in header]
                     sub_idx = next((lowered.index(h) for h in SUBSCRIPTION_HEADERS[cost_type] if h in lowered), -1)
                     if sub_idx < 0:
-                        column = "SubAccountId" if cost_type == FOCUS else "SubscriptionId"
-                        raise ValueError(f"No {column} column in {name}, so it is not a {cost_type} export: "
+                        raise ValueError(f"No {SUBSCRIPTION_COLUMN[cost_type]} column in {name}, so it is not a {cost_type} export: "
                                          f"{header[:10]}...")
                 elif part_header != header:
                     raise ValueError(f"Header of {name} differs from the first part")
@@ -488,7 +489,8 @@ def _split_and_publish(source: Source, dest: Destination, cfg: Config, run: RunI
             raise ValueError(
                 f"Read {split.rows_read} rows but the manifest declares {run.expected_rows}; nothing published")
         if split.rows_without_subscription:
-            log.error("%d row(s) have no subscription ID and will not be sent", split.rows_without_subscription)
+            log.error("%d row(s) have no %s and will not be sent", split.rows_without_subscription,
+                      SUBSCRIPTION_COLUMN[cfg.cost_type])
         absent = sorted(s for s in cfg.subscriptions.values() if s not in split.files)
         if absent:
             log.warning("Allowed subscription(s) with no rows in this run (their last snapshot stays): %s", absent)
@@ -496,7 +498,8 @@ def _split_and_publish(source: Source, dest: Destination, cfg: Config, run: RunI
     record = json.dumps({"generation": run.generation, "source": run.trigger,
                          "source_modified": run.source_modified.isoformat(),
                          "allowlist": _allowlist_key(cfg), "complete": not absent}).encode()
-    if split.files:  # a run that published nothing is not done: a replay must look at it again
+    # Nothing published and some IDs unreadable may be a format problem: leave it open so a replay looks again.
+    if split.files or not split.rows_without_subscription:
         _write_run_record(dest, _run_record_name(cfg, run.month), record, run)
     return {
         "source_parts": len(run.parts),
