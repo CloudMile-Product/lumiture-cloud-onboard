@@ -16,7 +16,7 @@ You deploy a small Azure Function in your own tenant. Each time your daily Cost 
 ```
 Cost Management export ──► your storage account ──(Event Grid: BlobCreated)──► your Function
                                                                                    │
-                       keep allowed subscriptions, split by SubscriptionId, upload │
+                       keep allowed subscriptions, split by subscription, upload   │
                                                                                    ▼
                                                               LumiTure Blob container
 ```
@@ -30,7 +30,7 @@ Cost Management export ──► your storage account ──(Event Grid: BlobCre
 Each upload is a full month-to-date snapshot that replaces the previous one (except for a subscription with no rows in the run; see [Limitations](#limitations)).
 
 - **Repeats are cheap.** After a run is fully published, the Function records it under `<tenant ID>/_runs/`. A repeated event, or an older run arriving late, is answered from that record without downloading the export.
-- **One run at a time per tenant**, using a lease on a lock blob. The lease is renewed while the export is split and uploaded.
+- **One run at a time per tenant and export type**, using a lease on a lock blob. The lease is renewed while the export is split and uploaded.
 - **No lost updates.** The pointer is switched only if nobody changed it since it was read. If it changed, the run fails after finishing the other subscriptions, and Event Grid redelivers it. An older run never replaces a newer one.
 - **Cleanup.** After a new snapshot is published, older ones are deleted, except the one it replaced. Nothing is deleted if another run has published since.
 
@@ -132,6 +132,12 @@ az eventgrid system-topic event-subscription create -g $EXPORT_RG --system-topic
 Notes:
 
 - If the storage account already has an Event Grid system topic, reuse it in step 5 (an account can have only one): pass its name to `event-subscription create` and skip `system-topic create`.
+- **Adding FOCUS to an existing deployment:** deploy the new code, set `FOCUS_SOURCE_PREFIX`, and widen the Event Grid filter. An older filter lets only the Actual cost folder through, so FOCUS events would never arrive and nothing would report it:
+  ```bash
+  az eventgrid system-topic event-subscription update -g $EXPORT_RG --system-topic-name $EXPORT_ACCOUNT-topic \
+    -n lumiture-ea-push-$FN \
+    --subject-begins-with "/blobServices/default/containers/$EXPORT_CONTAINER/blobs/"
+  ```
 - Instead of a plain app setting, you can keep the secret in Azure Key Vault and set `LUMITURE_AUTH_CLIENT_SECRET=@Microsoft.KeyVault(SecretUri=<secret URI>)`, after granting the Function's identity read access to that secret.
 - A run that fails (for example a manifest that does not add up) is retried by Event Grid with backoff. To keep events that exhaust their retries, add a dead-letter destination to the event subscription.
 - If your export storage account blocks public network access, the Function must reach it privately (VNet integration with a private endpoint on the storage account). That setup depends on your network and is not covered here.
@@ -146,11 +152,11 @@ After the next export run (or trigger one with **Run now** on the export), check
 | `subscriptions` | Per subscription: `published N part(s), M rows`, `already published`, or why it was skipped. A single text instead (`already published`, or `skipped: a newer run ...`) when the run record showed there was nothing to do. |
 | `rows_read` / `manifest_rows` | Must be equal for a partitioned run |
 | `rows_not_allowed` | Rows of subscriptions not in `ALLOWED_SUBSCRIPTION_IDS`; not sent |
-| `cost_type` | Which export this run belongs to: `daily-actual-cost` or `daily-focus-cost`. Expect one summary for each. |
+| `cost_type` | Which export this run belongs to: `daily-actual-cost` or `daily-focus-cost`. Expect one summary per export you configured. |
 | `rows_without_subscription` | Rows with no subscription ID; not sent, and logged at **error** level. Set an alert on it. |
 | `subscriptions_absent` | Allowed subscriptions with no rows in this run |
 
-If there is no `Run summary` at all, look for `Not a finished run under ...` lines: they mean events arrive but `SOURCE_PREFIX` does not match where the export writes.
+If there is no `Run summary` at all, look for `Not a finished run under ...` lines: they mean events arrive but `SOURCE_PREFIX` or `FOCUS_SOURCE_PREFIX` does not match where the export writes. If only FOCUS summaries are missing and there are no such lines either, check the Event Grid filter (see the note on adding FOCUS under [Deploy](#deploy)).
 
 Then tell LumiTure the run time so they can confirm the data on their side.
 
@@ -160,13 +166,16 @@ Then tell LumiTure the run time so they can confirm the data on their side.
 
 ```bash
 pip install -r requirements.txt
-export SOURCE_ACCOUNT=... SOURCE_CONTAINER=... SOURCE_PREFIX=... FOCUS_SOURCE_PREFIX=... CUSTOMER_TENANT_ID=... ALLOWED_SUBSCRIPTION_IDS=... \
+export SOURCE_ACCOUNT=... SOURCE_CONTAINER=... SOURCE_PREFIX=... CUSTOMER_TENANT_ID=... ALLOWED_SUBSCRIPTION_IDS=... \
        LUMITURE_STORAGE_ACCOUNT=... LUMITURE_CONTAINER=... LUMITURE_AUTH_TENANT_ID=... LUMITURE_AUTH_CLIENT_ID=...
+# export FOCUS_SOURCE_PREFIX=...   # only if you have a FOCUS export
 read -rsp "Client secret: " LUMITURE_AUTH_CLIENT_SECRET; echo; export LUMITURE_AUTH_CLIENT_SECRET
 az login   # the source export is read with your az login; LumiTure's storage only with the identity above
 python cli.py                      # newest finished run of each month, for each export
 python cli.py --trigger <path of a manifest.json or unpartitioned CSV>
 ```
+
+Every selected run is attempted even if one fails. The exit code is non-zero if any run failed or a configured export has no finished run yet, so let your scheduler alert on it.
 
 If any `LUMITURE_AUTH_*` value is missing, the Function and the CLI stop with an error rather than try another identity. `LUMITURE_AUTH_USE_DEFAULT_CREDENTIAL=true` replaces that identity with your own Azure login or managed identity. It exists only to test against a storage account of your own; never set it when sending to LumiTure.
 
