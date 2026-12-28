@@ -640,25 +640,82 @@ def _with_times(*sources):
     return src
 
 
-def test_scheduled_cli_runs_both_exports_and_a_failure_does_not_stop_the_other(caplog):
+def test_scheduled_cli_runs_both_exports():
     import cli
-    src = _with_times(_source({"dataRowCount": 6, "blobs": [{"blobName": f"{RUN}/part_1_0001.csv"}]}),
-                      _focus_source([SUB_A, SUB_B]))
-    runs = cli.scheduled_runs(src, BOTH)
-    assert [t for _, t in runs] == [f"{MANIFEST}", FOCUS_MANIFEST]
     dest = MemDest()
-    with pytest.raises(SystemExit, match="1 run"):
-        cli.run_all(src, dest, runs)
+    cli.run_scheduled(_with_times(_source(), _focus_source([SUB_A, SUB_B])), dest, BOTH)
+    for cost_type in ("daily-actual-cost", FOCUS):
+        assert f"{TENANT}/{SUB_A}/202612/{cost_type}/_current.json" in dest.blobs
+
+
+def test_scheduled_cli_continues_after_a_failed_run_and_exits_non_zero():
+    import cli
+    bad_actual = _source({"dataRowCount": 6, "blobs": [{"blobName": f"{RUN}/part_1_0001.csv"}]})
+    dest = MemDest()
+    with pytest.raises(SystemExit, match=MANIFEST):
+        cli.run_scheduled(_with_times(bad_actual, _focus_source([SUB_A])), dest, BOTH)
     assert f"{TENANT}/{SUB_A}/202612/daily-focus-cost/_current.json" in dest.blobs
     assert not any("daily-actual-cost/_current" in n for n in dest.blobs)
 
 
-def test_scheduled_cli_reports_an_export_with_no_runs(caplog):
+def test_scheduled_cli_publishes_actual_but_fails_when_focus_has_no_runs():
     import cli
-    assert [c for c, _ in cli.scheduled_runs(_with_times(_source()), BOTH)] == [BOTH[0]]
-    assert FOCUS_PREFIX in caplog.text
-    with pytest.raises(SystemExit, match="No finished export run"):
-        cli.scheduled_runs(_with_times(), BOTH)
+    dest = MemDest()
+    with pytest.raises(SystemExit, match=FOCUS_PREFIX):
+        cli.run_scheduled(_with_times(_source()), dest, BOTH)
+    assert f"{TENANT}/{SUB_A}/202612/daily-actual-cost/_current.json" in dest.blobs
+
+
+def test_scheduled_cli_continues_when_one_export_cannot_be_listed():
+    import cli
+    src = _with_times(_source(), _focus_source([SUB_A]))
+    listing = src.list
+
+    def flaky(prefix):
+        if prefix == PREFIX:
+            raise OSError("denied")
+        return listing(prefix)
+
+    src.list = flaky
+    dest = MemDest()
+    with pytest.raises(SystemExit, match=PREFIX):
+        cli.run_scheduled(src, dest, BOTH)
+    assert f"{TENANT}/{SUB_A}/202612/daily-focus-cost/_current.json" in dest.blobs
+
+
+def test_each_export_has_its_own_lock():
+    names = []
+
+    class LockNames(MemDest):
+        @contextmanager
+        def lock(self, name):
+            names.append(name)
+            yield lambda: None
+
+    process_manifest(_source(), LockNames(), BOTH[0], MANIFEST, T0)
+    process_manifest(_focus_source([SUB_A]), LockNames(), FOCUS_CFG, FOCUS_MANIFEST, T0)
+    assert names == [f"{TENANT}/_locks/daily-actual-cost.lock", f"{TENANT}/_locks/daily-focus-cost.lock"]
+
+
+def test_run_that_published_nothing_is_not_recorded_as_done():
+    dest = MemDest()
+    process_manifest(_focus_source(["", "unreadable"]), dest, FOCUS_CFG, FOCUS_MANIFEST, T0)
+    assert not any("/_runs/" in n for n in dest.blobs)
+    again = process_manifest(_focus_source(["", "unreadable"]), dest, FOCUS_CFG, FOCUS_MANIFEST, T0)
+    assert again["rows_without_subscription"] == 2
+
+
+@pytest.mark.parametrize("trigger,cost_type", [(MANIFEST, "daily-actual-cost"), (FOCUS_MANIFEST, FOCUS)])
+def test_cli_trigger_picks_the_matching_export(monkeypatch, trigger, cost_type):
+    import cli
+    dest = MemDest()
+    monkeypatch.setenv("SOURCE_ACCOUNT", "acct")
+    monkeypatch.setenv("SOURCE_CONTAINER", "c")
+    monkeypatch.setattr(cli, "load_configs", lambda: BOTH)
+    monkeypatch.setattr(cli, "build_clients", lambda *a: (_with_times(_source(), _focus_source([SUB_A])), dest))
+    monkeypatch.setattr("sys.argv", ["cli.py", "--trigger", trigger])
+    cli.main()
+    assert {n.split("/")[3] for n in dest.blobs if n.endswith("_current.json")} == {cost_type}
 
 
 # --- destination credential ----------------------------------------------------

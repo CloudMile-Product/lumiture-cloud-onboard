@@ -16,7 +16,7 @@
 ```
 Cost Management 匯出 ──► 貴司 Storage Account ──(Event Grid: BlobCreated)──► 貴司 Function
                                                                                 │
-                        只保留允許的訂閱、依 SubscriptionId 拆分、上傳         │
+                        只保留允許的訂閱、依訂閱拆分、上傳                   │
                                                                                 ▼
                                                                LumiTure Blob container
 ```
@@ -30,7 +30,7 @@ Cost Management 匯出 ──► 貴司 Storage Account ──(Event Grid: BlobC
 每次上傳都是「本月至今」的完整快照，取代前一次（這次沒有資料列的訂閱除外，見[限制](#限制)）。
 
 - **重送不重做。** 一次匯出完整發布後，Function 會記錄在 `<tenant ID>/_runs/`。同一事件重送，或較舊的匯出晚到，都直接依這筆紀錄回應，不會下載匯出檔。
-- **同一 tenant 一次只處理一個匯出**，以 lock blob 的 lease 控制；拆分與上傳期間會持續續約。
+- **同一 tenant 的同一種匯出，一次只處理一個**，以 lock blob 的 lease 控制；拆分與上傳期間會持續續約。
 - **不會蓋掉別人的更新。** 指標只有在讀取後未被改動時才會切換；若被改動，會先處理完其他訂閱，再讓這次執行失敗，由 Event Grid 重送。較舊的匯出不會取代較新的。
 - **清理。** 新快照發布後，會刪除更舊的快照，但保留剛被取代的那一份；若之後已有其他執行發布，就不刪除。
 
@@ -132,6 +132,12 @@ az eventgrid system-topic event-subscription create -g $EXPORT_RG --system-topic
 注意事項：
 
 - 若該 Storage Account 已有 Event Grid system topic（一個帳戶只能有一個），第 5 步請沿用：略過 `system-topic create`，把既有名稱帶入 `event-subscription create`。
+- **既有部署要加上 FOCUS：** 部署新版程式、設定 `FOCUS_SOURCE_PREFIX`，並放寬 Event Grid 篩選。舊的篩選只放行 Actual cost 資料夾，FOCUS 事件不會送達，也不會有任何錯誤：
+  ```bash
+  az eventgrid system-topic event-subscription update -g $EXPORT_RG --system-topic-name $EXPORT_ACCOUNT-topic \
+    -n lumiture-ea-push-$FN \
+    --subject-begins-with "/blobServices/default/containers/$EXPORT_CONTAINER/blobs/"
+  ```
 - secret 也可以存放在 Azure Key Vault，並設定 `LUMITURE_AUTH_CLIENT_SECRET=@Microsoft.KeyVault(SecretUri=<secret URI>)`，同時授權 Function 的身分讀取該 secret。
 - 執行失敗時（例如 manifest 筆數不符），Event Grid 會以退避方式重試。若要保留重試用盡的事件，請在 event subscription 加上 dead-letter 目的地。
 - 若匯出用的 Storage Account 關閉了公開網路存取，Function 需以私有方式連線（VNet integration 搭配 Storage Account 的 private endpoint）。這部分依貴司網路架構而定，本文不涵蓋。
@@ -146,11 +152,11 @@ az eventgrid system-topic event-subscription create -g $EXPORT_RG --system-topic
 | `subscriptions` | 每個訂閱：`published N part(s), M rows`、`already published`，或略過的原因。若依執行紀錄判定不需處理，則是單一文字（`already published` 或 `skipped: a newer run ...`）。 |
 | `rows_read` / `manifest_rows` | 分割的匯出兩者必須相等 |
 | `rows_not_allowed` | 不在 `ALLOWED_SUBSCRIPTION_IDS` 的訂閱資料列，不傳送 |
-| `cost_type` | 這次執行屬於哪個匯出：`daily-actual-cost` 或 `daily-focus-cost`，兩個匯出各有一筆 |
+| `cost_type` | 這次執行屬於哪個匯出：`daily-actual-cost` 或 `daily-focus-cost`，每個已設定的匯出各有一筆 |
 | `rows_without_subscription` | 沒有訂閱 ID 的資料列，不傳送，並以 **error** 等級記錄。建議設定告警。 |
 | `subscriptions_absent` | 允許的訂閱中，這次沒有任何資料列的訂閱 |
 
-若完全沒有 `Run summary`，請找 `Not a finished run under ...` 的記錄：代表事件有送達，但 `SOURCE_PREFIX` 與匯出實際寫入的位置不符。
+若完全沒有 `Run summary`，請找 `Not a finished run under ...` 的記錄：代表事件有送達，但 `SOURCE_PREFIX` 或 `FOCUS_SOURCE_PREFIX` 與匯出實際寫入的位置不符。若只缺 FOCUS 的 `Run summary`，也沒有上述記錄，請檢查 Event Grid 篩選（見[部署](#部署)中加上 FOCUS 的注意事項）。
 
 再把執行時間告知 LumiTure，由 LumiTure 確認資料已進來。
 
@@ -160,13 +166,16 @@ az eventgrid system-topic event-subscription create -g $EXPORT_RG --system-topic
 
 ```bash
 pip install -r requirements.txt
-export SOURCE_ACCOUNT=... SOURCE_CONTAINER=... SOURCE_PREFIX=... FOCUS_SOURCE_PREFIX=... CUSTOMER_TENANT_ID=... ALLOWED_SUBSCRIPTION_IDS=... \
+export SOURCE_ACCOUNT=... SOURCE_CONTAINER=... SOURCE_PREFIX=... CUSTOMER_TENANT_ID=... ALLOWED_SUBSCRIPTION_IDS=... \
        LUMITURE_STORAGE_ACCOUNT=... LUMITURE_CONTAINER=... LUMITURE_AUTH_TENANT_ID=... LUMITURE_AUTH_CLIENT_ID=...
+# export FOCUS_SOURCE_PREFIX=...   # 有 FOCUS 匯出才設定
 read -rsp "Client secret: " LUMITURE_AUTH_CLIENT_SECRET; echo; export LUMITURE_AUTH_CLIENT_SECRET
 az login   # 以 az 登入身分讀取來源匯出；寫入 LumiTure 只使用上面的身分
 python cli.py                      # 每個匯出、每個月份最新一次已完成的匯出
 python cli.py --trigger <manifest.json 或未分割 CSV 的路徑>
 ```
+
+即使其中一次失敗，其餘匯出仍會處理。只要有任何一次失敗，或某個已設定的匯出還沒有已完成的檔案，結束代碼就不是 0，請讓排程據此發出告警。
 
 只要缺少任何一個 `LUMITURE_AUTH_*` 設定，Function 與 CLI 都會直接報錯，不會改用其他身分。`LUMITURE_AUTH_USE_DEFAULT_CREDENTIAL=true` 會改用貴司自己的 Azure 登入或 managed identity，僅供以貴司自己的 Storage Account 測試；傳送給 LumiTure 時請勿設定。
 

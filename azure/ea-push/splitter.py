@@ -496,7 +496,8 @@ def _split_and_publish(source: Source, dest: Destination, cfg: Config, run: RunI
     record = json.dumps({"generation": run.generation, "source": run.trigger,
                          "source_modified": run.source_modified.isoformat(),
                          "allowlist": _allowlist_key(cfg), "complete": not absent}).encode()
-    _write_run_record(dest, _run_record_name(cfg, run.month), record, run)
+    if split.files:  # a run that published nothing is not done: a replay must look at it again
+        _write_run_record(dest, _run_record_name(cfg, run.month), record, run)
     return {
         "source_parts": len(run.parts),
         "rows_read": split.rows_read,

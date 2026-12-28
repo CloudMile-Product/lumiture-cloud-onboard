@@ -26,37 +26,37 @@ def main() -> None:
         cfg = config_for(configs, args.trigger)
         if cfg is None:
             raise SystemExit(f"{args.trigger} is not a finished run under {[c.source_prefix for c in configs]}")
-        run_all(source, dest, [(cfg, args.trigger)])
+        process_manifest_and_print(source, dest, cfg, args.trigger)
     else:
-        run_all(source, dest, scheduled_runs(source, configs))
+        run_scheduled(source, dest, configs)
 
 
-def scheduled_runs(source: Source, configs: list[Config]) -> list[tuple[Config, str]]:
-    """(export, trigger) of each month's newest finished run, for every configured export."""
-    runs, empty = [], []
-    for cfg in configs:
-        triggers = latest_runs_per_month(source.list(cfg.source_prefix), source.modified, cfg.source_prefix)
-        runs += [(cfg, t) for t in triggers]
-        if not triggers:
-            empty.append(cfg.source_prefix)
-    if not runs:
-        raise SystemExit(f"No finished export run under {empty}")
-    if empty:
-        logging.error("No finished export run under %s", empty)
-    return runs
-
-
-def run_all(source: Source, dest, runs: list[tuple[Config, str]]) -> None:
-    """Process every run even if one fails, then exit non-zero so the scheduler reports it."""
+def run_scheduled(source: Source, dest, configs: list[Config]) -> None:
+    """Newest finished run of each month, for every configured export. One failing export or run does not stop
+    the others; any failure, or an export with no runs, makes the exit code non-zero so the scheduler reports it."""
     failed = []
-    for cfg, trigger in runs:
+    for cfg in configs:
         try:
-            print(json.dumps(process_manifest(source, dest, cfg, trigger, source.modified(trigger)), indent=2))
+            triggers = latest_runs_per_month(source.list(cfg.source_prefix), source.modified, cfg.source_prefix)
         except Exception:
-            logging.exception("Failed: %s", trigger)
-            failed.append(trigger)
+            logging.exception("Could not list %s", cfg.source_prefix)
+            failed.append(cfg.source_prefix)
+            continue
+        if not triggers:
+            logging.error("No finished export run under %r", cfg.source_prefix)
+            failed.append(cfg.source_prefix)
+        for trigger in triggers:
+            try:
+                process_manifest_and_print(source, dest, cfg, trigger)
+            except Exception:
+                logging.exception("Failed: %s", trigger)
+                failed.append(trigger)
     if failed:
-        raise SystemExit(f"{len(failed)} run(s) failed: {failed}")
+        raise SystemExit(f"Failed, or no finished export run: {failed}")
+
+
+def process_manifest_and_print(source: Source, dest, cfg: Config, trigger: str) -> None:
+    print(json.dumps(process_manifest(source, dest, cfg, trigger, source.modified(trigger)), indent=2))
 
 
 if __name__ == "__main__":
