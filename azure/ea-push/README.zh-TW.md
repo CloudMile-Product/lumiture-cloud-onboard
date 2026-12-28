@@ -69,6 +69,57 @@ Cost Management 匯出 ──► 貴司 Storage Account ──(Event Grid: BlobC
 
 ## 部署
 
+[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FCloudMile-Product%2Flumiture-cloud-onboard%2Fmain%2Fazure%2Fea-push%2Fdeploy%2Fazuredeploy.json/createUIDefinitionUri/https%3A%2F%2Fraw.githubusercontent.com%2FCloudMile-Product%2Flumiture-cloud-onboard%2Fmain%2Fazure%2Fea-push%2Fdeploy%2FcreateUiDefinition.json)
+
+按鈕會在 Azure 入口網站開啟表單。一次部署就會建立全部資源：Function App 與程式、身分與角色、設定、專用的 Storage Account、記錄，以及 Event Grid 訂閱。不需要命令列，也不需要 Python。
+
+**開始之前**
+
+- 匯出已建立，且至少完成過一次。
+- 上傳用應用程式已建立，LumiTure 已授權，client secret 已存放在使用 **Azure RBAC** 的 Key Vault（建議）。也可以在表單直接輸入 secret。
+- 您在 Function、匯出 Storage Account 與 Key Vault 的資源群組具有 **Owner**，或 Contributor 加上 User Access Administrator。範本會在這三處指派角色。
+- 匯出 Storage Account、Key Vault 與 Function 在同一個訂閱。
+
+**更新、重建、移除**
+
+| 目的 | 做法 |
+|---|---|
+| 修改設定，或增加訂閱 | 以**相同的 Function App 名稱**和區域再次開啟表單，填寫所有欄位後部署 |
+| 更新程式 | 同上。`main` 上的範本會安裝目前版本的程式 |
+| 重建 | 刪除 Function App，再以相同名稱部署。身分與角色會保留。重建期間寫入的檔案由 Event Grid 自動重試送達，可能需要數分鐘 |
+| 移除 | 刪除 Function App、名稱以該名稱或 `eapush` 開頭的其他資源，以及匯出 Storage Account 系統主題上的事件訂閱 `lumiture-ea-push-<名稱>` |
+
+每次部署都會取代 Function 的全部設定，手動加上的設定會消失。
+
+### Storage 關閉公開存取
+
+若貴司政策關閉 Storage Account 的公開網路存取，請在表單選擇 **VNet + 私人端點**。Function 會經由 private endpoint 連線到匯出 Storage Account 與自己的 Storage Account，後者建立時就會關閉公開存取。請網路團隊準備：
+
+- Function 使用的子網路：至少 `/27`，委派給 `Microsoft.App/environments`，沒有其他用途，且與 Function 在同一區域。需先註冊 `Microsoft.App` 資源提供者。
+- 另一個給 private endpoint 使用的子網路。
+- 私人 DNS 區域 `privatelink.blob.core.windows.net`。表單可以建立並連結到 VNet；若 VNet 已在使用這個區域，請選擇既有區域並填入資源 ID。
+- 從 Function 的子網路對外連線 HTTPS（443）到 `<LUMITURE_STORAGE_ACCOUNT>.blob.core.windows.net` 與 `login.microsoftonline.com`。
+
+Function App 本身保留公開端點，因為 Event Grid 從那裡呼叫它，並以 Function 的金鑰驗證。若 Key Vault 也關閉公開存取，VNet 必須能連線到它。
+
+匯出要寫入關閉公開存取的 Storage Account，匯出本身需有系統指派身分並具備該帳戶的 Storage Blob Data Contributor，且帳戶需允許受信任的 Microsoft 服務。
+
+### 以命令列部署範本
+
+```bash
+az deployment group create -g <資源群組> --template-file deploy/azuredeploy.json --parameters \
+  functionAppName=<名稱> exportStorageAccountName=<帳戶> exportContainerName=<container> \
+  sourcePrefix=cost/daily-actual-cost/ allowedSubscriptionIds=<由 LumiTure 提供，以逗號分隔> \
+  lumitureStorageAccount=<由 LumiTure 提供> lumitureContainer=<由 LumiTure 提供> lumitureTenantId=<由 LumiTure 提供> \
+  uploadClientId=<client ID> keyVaultName=<Key Vault> keyVaultSecretName=<secret 名稱>
+```
+
+所有參數的說明在 [`deploy/main.bicep`](deploy/main.bicep)。
+
+## 逐步部署
+
+以個別指令完成相同設定，不含私有網路。無法使用範本時才需要。
+
 在 Azure Cloud Shell（Bash），或已安裝 `az` 的 **bash** 執行（第 3 步的 `read -rsp` 在 zsh 無法使用）。先替換第一段的值。
 
 ```bash
@@ -140,7 +191,7 @@ az eventgrid system-topic event-subscription create -g $EXPORT_RG --system-topic
   ```
 - secret 也可以存放在 Azure Key Vault，並設定 `LUMITURE_AUTH_CLIENT_SECRET=@Microsoft.KeyVault(SecretUri=<secret URI>)`，同時授權 Function 的身分讀取該 secret。
 - 執行失敗時（例如 manifest 筆數不符），Event Grid 會以退避方式重試。若要保留重試用盡的事件，請在 event subscription 加上 dead-letter 目的地。
-- 若匯出用的 Storage Account 關閉了公開網路存取，Function 需以私有方式連線（VNet integration 搭配 Storage Account 的 private endpoint）。這部分依貴司網路架構而定，本文不涵蓋。
+- 若匯出用的 Storage Account 關閉了公開網路存取，Function 需以私有方式連線（VNet integration 搭配 Storage Account 的 private endpoint）。以下指令不包含這項設定，請改用範本，見[Storage 關閉公開存取](#storage-關閉公開存取)。
 - 若註冊帳戶涵蓋多個 Entra tenant，請告知 LumiTure。每個訂閱存放在其登錄的 tenant 底下，因此每個 tenant 各部署一個 Function，各自設定該 tenant 的 ID 與訂閱。
 
 ## 驗證
@@ -201,8 +252,11 @@ python cli.py --trigger <manifest.json 或未分割 CSV 的路徑>
 - 多租用戶應用程式搭配自己的 secret，以 `az ad sp create --id <app ID>` 加入 storage 端並授予相同角色與條件：允許與拒絕的結果相同，`cli.py` 也以它完成發布。應用程式與 storage 位於同一個 tenant。
 - FOCUS（2026-12-28，單一訂閱的匯出）：Event Grid → Function → 發布，manifest 寫入後約 5 秒內完成；396 筆全數發布，內容與來源相同；Actual cost 的快照未受影響。這次測試不包含 LumiTure 端載入 FOCUS 檔案。
 
+範本已在實際訂閱測試：建立、更新與重建，之後推送的匯出資料列皆與來源一致。
+
 尚未驗證：
 
+- 私有網路選項的端對端流程。可以部署，但尚未有匯出經由它推送。
 - 真實的多訂閱 EA 註冊帳戶匯出。依訂閱拆分目前只有單元測試涵蓋。
 - 由一個 Entra tenant 的身分寫入另一個 tenant 的 storage（上述兩項測試都在同一個 tenant 內進行）。
 - 非常大的匯出檔。

@@ -1,0 +1,473 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/0.1.2-preview/CreateUIDefinition.MultiVm.json#",
+  "handler": "Microsoft.Azure.CreateUIDef",
+  "version": "0.1.2-preview",
+  "parameters": {
+    "basics": [
+      {
+        "name": "functionAppName",
+        "type": "Microsoft.Common.TextBox",
+        "label": "Function App name / 函式應用程式名稱",
+        "toolTip": "Globally unique. Enter the same name again to update or rebuild. / 全域唯一；更新或重建時請輸入相同名稱。",
+        "defaultValue": "",
+        "placeholder": "",
+        "constraints": {
+          "required": true,
+          "validations": [
+            {
+              "regex": "^[a-zA-Z0-9][a-zA-Z0-9-]{0,56}[a-zA-Z0-9]$",
+              "message": "2-58 letters, numbers and hyphens. / 2 到 58 個英文字母、數字或連字號。"
+            }
+          ]
+        }
+      }
+    ],
+    "steps": [
+      {
+        "name": "export",
+        "label": "Export / 匯出",
+        "elements": [
+          {
+            "name": "account",
+            "type": "Microsoft.Solutions.ResourceSelector",
+            "label": "Export storage account / 匯出的儲存體帳戶",
+            "toolTip": "The account your Cost Management export writes to. / 成本管理匯出寫入的帳戶。 Same subscription as the Function. / 需與 Function 在同一個訂閱。",
+            "resourceType": "Microsoft.Storage/storageAccounts",
+            "options": {
+              "filter": {
+                "subscription": "onBasics",
+                "location": "all"
+              }
+            },
+            "constraints": {
+              "required": true
+            }
+          },
+          {
+            "name": "container",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Container / 容器",
+            "toolTip": "Container the export writes to. / 匯出寫入的容器。",
+            "defaultValue": "",
+            "placeholder": "billing-export",
+            "constraints": {
+              "required": true,
+              "validations": [
+                {
+                  "regex": "^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])$",
+                  "message": "Enter the container name only. / 只填容器名稱。"
+                }
+              ]
+            }
+          },
+          {
+            "name": "actual",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Actual cost export path / 實際成本匯出路徑",
+            "toolTip": "Directory + export name. / 目錄 + 匯出名稱。",
+            "defaultValue": "",
+            "placeholder": "cost/daily-actual-cost/",
+            "constraints": {
+              "required": true,
+              "validations": [
+                {
+                  "regex": "^[^/ ][^ ]*[^/ ]/?$",
+                  "message": "For example cost/daily-actual-cost/ / 例如 cost/daily-actual-cost/"
+                }
+              ]
+            }
+          },
+          {
+            "name": "focus",
+            "type": "Microsoft.Common.TextBox",
+            "label": "FOCUS export path (optional) / FOCUS 匯出路徑（選填）",
+            "toolTip": "Leave empty when there is no FOCUS export. / 沒有 FOCUS 匯出請留空。",
+            "defaultValue": "",
+            "placeholder": "cost/daily-focus-cost/",
+            "constraints": {
+              "required": false,
+              "validations": [
+                {
+                  "regex": "^$|^[^/ ][^ ]*[^/ ]/?$",
+                  "message": "For example cost/daily-focus-cost/ / 例如 cost/daily-focus-cost/"
+                }
+              ]
+            }
+          },
+          {
+            "name": "topic",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Existing Event Grid system topic (optional) / 既有的 Event Grid 系統主題（選填）",
+            "toolTip": "An account can have only one. Fill in its name if the storage account already has one that this template did not create. / 每個帳戶只能有一個；若已存在且不是由此範本建立，請填名稱。",
+            "defaultValue": "",
+            "placeholder": "",
+            "constraints": {
+              "required": false,
+              "validations": [
+                {
+                  "regex": "^$|^[A-Za-z0-9-]{3,128}$",
+                  "message": "Letters, numbers and hyphens. / 英文字母、數字、連字號。"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "name": "upload",
+        "label": "Upload / 上傳",
+        "elements": [
+          {
+            "name": "tenant",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Your tenant ID / 貴司租用戶 ID",
+            "toolTip": "Exactly as registered in LumiTure. / 與 LumiTure 登錄的內容完全一致。",
+            "defaultValue": "[subscription().tenantId]",
+            "placeholder": "",
+            "constraints": {
+              "required": true,
+              "validations": [
+                {
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                  "message": "Enter a GUID. / 請輸入 GUID。"
+                }
+              ]
+            }
+          },
+          {
+            "name": "subs",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Subscription IDs to send / 要傳送的訂閱 ID",
+            "toolTip": "Comma-separated, copied exactly from LumiTure. Others are never sent. / 以逗號分隔，請從 LumiTure 複製；其他訂閱不會傳送。",
+            "defaultValue": "",
+            "placeholder": "",
+            "constraints": {
+              "required": true,
+              "validations": [
+                {
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}( *, *[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})*$",
+                  "message": "GUIDs separated by commas. / 以逗號分隔的 GUID。"
+                }
+              ]
+            }
+          },
+          {
+            "name": "ltAccount",
+            "type": "Microsoft.Common.TextBox",
+            "label": "LumiTure storage account / LumiTure 儲存體帳戶",
+            "toolTip": "Provided by LumiTure. / 由 LumiTure 提供。",
+            "defaultValue": "",
+            "placeholder": "",
+            "constraints": {
+              "required": true,
+              "validations": [
+                {
+                  "regex": "^[a-z0-9]{3,24}$",
+                  "message": "Name only, without .blob.core.windows.net. / 只填名稱。"
+                }
+              ]
+            }
+          },
+          {
+            "name": "ltContainer",
+            "type": "Microsoft.Common.TextBox",
+            "label": "LumiTure container / LumiTure 容器",
+            "toolTip": "Provided by LumiTure. / 由 LumiTure 提供。",
+            "defaultValue": "",
+            "placeholder": "",
+            "constraints": {
+              "required": true,
+              "validations": [
+                {
+                  "regex": "^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])$",
+                  "message": "Container name. / 容器名稱。"
+                }
+              ]
+            }
+          },
+          {
+            "name": "ltTenant",
+            "type": "Microsoft.Common.TextBox",
+            "label": "LumiTure tenant ID / LumiTure 租用戶 ID",
+            "toolTip": "Provided by LumiTure. / 由 LumiTure 提供。",
+            "defaultValue": "",
+            "placeholder": "",
+            "constraints": {
+              "required": true,
+              "validations": [
+                {
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                  "message": "Enter a GUID. / 請輸入 GUID。"
+                }
+              ]
+            }
+          },
+          {
+            "name": "clientId",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Upload app client ID / 上傳應用程式的用戶端 ID",
+            "toolTip": "Application (client) ID of your multitenant app, not its object ID. / 貴司多租用戶應用程式的「應用程式 (用戶端) 識別碼」，不是物件識別碼。",
+            "defaultValue": "",
+            "placeholder": "",
+            "constraints": {
+              "required": true,
+              "validations": [
+                {
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                  "message": "Enter a GUID. / 請輸入 GUID。"
+                }
+              ]
+            }
+          },
+          {
+            "name": "secretFrom",
+            "type": "Microsoft.Common.OptionsGroup",
+            "label": "Client secret / 用戶端密碼",
+            "toolTip": "",
+            "defaultValue": "Key Vault (recommended / 建議)",
+            "constraints": {
+              "allowedValues": [
+                {
+                  "label": "Key Vault (recommended / 建議)",
+                  "value": "vault"
+                },
+                {
+                  "label": "Type it here / 直接輸入",
+                  "value": "typed"
+                }
+              ],
+              "required": true
+            }
+          },
+          {
+            "name": "vault",
+            "type": "Microsoft.Solutions.ResourceSelector",
+            "label": "Key Vault",
+            "toolTip": "Must use Azure RBAC. The Function gets read access to this one secret. / 需使用 Azure RBAC；Function 只會取得這一個祕密的讀取權。 Same subscription as the Function. / 需與 Function 在同一個訂閱。",
+            "resourceType": "Microsoft.KeyVault/vaults",
+            "options": {
+              "filter": {
+                "subscription": "onBasics",
+                "location": "all"
+              }
+            },
+            "visible": "[equals(steps('upload').secretFrom, 'vault')]",
+            "constraints": {
+              "required": true
+            }
+          },
+          {
+            "name": "secretName",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Secret name / 祕密名稱",
+            "toolTip": "The secret must already exist. / 祕密需已存在。",
+            "defaultValue": "lumiture-ea-push",
+            "placeholder": "",
+            "constraints": {
+              "required": true,
+              "validations": [
+                {
+                  "regex": "^[A-Za-z0-9-]{1,127}$",
+                  "message": "Letters, numbers and hyphens. / 英文字母、數字、連字號。"
+                }
+              ]
+            },
+            "visible": "[equals(steps('upload').secretFrom, 'vault')]"
+          },
+          {
+            "name": "secret",
+            "type": "Microsoft.Common.PasswordBox",
+            "label": {
+              "password": "Client secret / 用戶端密碼",
+              "confirmPassword": "Confirm / 再次輸入"
+            },
+            "toolTip": "Stored as an app setting of the Function. / 會存為 Function 的應用程式設定。",
+            "constraints": {
+              "required": true
+            },
+            "options": {
+              "hideConfirmation": true
+            },
+            "visible": "[equals(steps('upload').secretFrom, 'typed')]"
+          }
+        ]
+      },
+      {
+        "name": "network",
+        "label": "Network / 網路",
+        "elements": [
+          {
+            "name": "mode",
+            "type": "Microsoft.Common.OptionsGroup",
+            "label": "Network / 網路",
+            "toolTip": "",
+            "defaultValue": "Public endpoints / 公開端點",
+            "constraints": {
+              "allowedValues": [
+                {
+                  "label": "Public endpoints / 公開端點",
+                  "value": "none"
+                },
+                {
+                  "label": "VNet for outbound traffic / 對外流量走 VNet",
+                  "value": "vnet"
+                },
+                {
+                  "label": "VNet + private endpoints: storage has no public access / VNet + 私人端點：儲存體關閉公開存取",
+                  "value": "private"
+                }
+              ],
+              "required": true
+            }
+          },
+          {
+            "name": "same",
+            "type": "Microsoft.Common.InfoBox",
+            "options": {
+              "icon": "Info",
+              "text": "Create the Function App in the VNet's region (first page). / 第一頁的區域必須與 VNet 相同。"
+            },
+            "visible": "[not(equals(steps('network').mode, 'none'))]"
+          },
+          {
+            "name": "vnet",
+            "type": "Microsoft.Solutions.ResourceSelector",
+            "label": "Virtual network / 虛擬網路",
+            "toolTip": "",
+            "resourceType": "Microsoft.Network/virtualNetworks",
+            "options": {
+              "filter": {
+                "subscription": "all",
+                "location": "all"
+              }
+            },
+            "visible": "[not(equals(steps('network').mode, 'none'))]",
+            "constraints": {
+              "required": true
+            }
+          },
+          {
+            "name": "funcSubnet",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Subnet for the Function / Function 使用的子網路",
+            "toolTip": "/27 or larger, delegated to Microsoft.App/environments, not used by anything else. / 至少 /27，委派給 Microsoft.App/environments，且沒有其他用途。",
+            "defaultValue": "",
+            "placeholder": "",
+            "constraints": {
+              "required": true,
+              "validations": [
+                {
+                  "regex": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$",
+                  "message": "Subnet name. / 子網路名稱。"
+                }
+              ]
+            },
+            "visible": "[not(equals(steps('network').mode, 'none'))]"
+          },
+          {
+            "name": "peSubnet",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Subnet for private endpoints / 私人端點使用的子網路",
+            "toolTip": "A different subnet from the one above. / 需與上面不同。",
+            "defaultValue": "",
+            "placeholder": "",
+            "constraints": {
+              "required": true,
+              "validations": [
+                {
+                  "regex": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$",
+                  "message": "Subnet name. / 子網路名稱。"
+                }
+              ]
+            },
+            "visible": "[equals(steps('network').mode, 'private')]"
+          },
+          {
+            "name": "exportPe",
+            "type": "Microsoft.Common.OptionsGroup",
+            "label": "Private endpoint for the export storage account / 匯出儲存體帳戶的私人端點",
+            "toolTip": "",
+            "defaultValue": "Create / 建立",
+            "constraints": {
+              "allowedValues": [
+                {
+                  "label": "Create / 建立",
+                  "value": "yes"
+                },
+                {
+                  "label": "Already reachable from the VNet / VNet 已可連線",
+                  "value": "no"
+                }
+              ],
+              "required": true
+            },
+            "visible": "[equals(steps('network').mode, 'private')]"
+          },
+          {
+            "name": "dns",
+            "type": "Microsoft.Common.OptionsGroup",
+            "label": "Private DNS zone (privatelink.blob.core.windows.net) / 私人 DNS 區域",
+            "toolTip": "",
+            "defaultValue": "Create and link to the VNet / 建立並連結到 VNet",
+            "constraints": {
+              "allowedValues": [
+                {
+                  "label": "Create and link to the VNet / 建立並連結到 VNet",
+                  "value": "create"
+                },
+                {
+                  "label": "Use an existing zone / 使用既有區域",
+                  "value": "existing"
+                }
+              ],
+              "required": true
+            },
+            "visible": "[equals(steps('network').mode, 'private')]"
+          },
+          {
+            "name": "zoneId",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Resource ID of the existing zone / 既有區域的資源 ID",
+            "toolTip": "It must already be linked to the VNet. / 需已連結到 VNet。",
+            "defaultValue": "",
+            "placeholder": "",
+            "constraints": {
+              "required": true,
+              "validations": [
+                {
+                  "regex": "^/subscriptions/.+/privateDnsZones/privatelink\\.blob\\.core\\.windows\\.net$",
+                  "message": "Resource ID of a privatelink.blob.core.windows.net zone. / privatelink.blob.core.windows.net 區域的資源 ID。"
+                }
+              ]
+            },
+            "visible": "[and(equals(steps('network').mode, 'private'), equals(steps('network').dns, 'existing'))]"
+          }
+        ]
+      }
+    ],
+    "outputs": {
+      "location": "[location()]",
+      "functionAppName": "[basics('functionAppName')]",
+      "exportStorageAccountName": "[last(split(steps('export').account.id, '/'))]",
+      "exportStorageResourceGroup": "[first(skip(split(steps('export').account.id, '/'), 4))]",
+      "exportContainerName": "[steps('export').container]",
+      "sourcePrefix": "[steps('export').actual]",
+      "focusSourcePrefix": "[steps('export').focus]",
+      "existingSystemTopicName": "[steps('export').topic]",
+      "customerTenantId": "[steps('upload').tenant]",
+      "allowedSubscriptionIds": "[steps('upload').subs]",
+      "lumitureStorageAccount": "[steps('upload').ltAccount]",
+      "lumitureContainer": "[steps('upload').ltContainer]",
+      "lumitureTenantId": "[steps('upload').ltTenant]",
+      "uploadClientId": "[steps('upload').clientId]",
+      "keyVaultName": "[if(equals(steps('upload').secretFrom, 'vault'), last(split(steps('upload').vault.id, '/')), '')]",
+      "keyVaultResourceGroup": "[if(equals(steps('upload').secretFrom, 'vault'), first(skip(split(steps('upload').vault.id, '/'), 4)), resourceGroup().name)]",
+      "keyVaultSecretName": "[if(equals(steps('upload').secretFrom, 'vault'), steps('upload').secretName, 'unused')]",
+      "uploadClientSecret": "[if(equals(steps('upload').secretFrom, 'typed'), steps('upload').secret, '')]",
+      "functionSubnetId": "[if(equals(steps('network').mode, 'none'), '', concat(steps('network').vnet.id, '/subnets/', steps('network').funcSubnet))]",
+      "privateEndpointSubnetId": "[if(equals(steps('network').mode, 'private'), concat(steps('network').vnet.id, '/subnets/', steps('network').peSubnet), '')]",
+      "createExportPrivateEndpoint": "[not(equals(steps('network').exportPe, 'no'))]",
+      "blobPrivateDnsZoneId": "[if(and(equals(steps('network').mode, 'private'), equals(steps('network').dns, 'existing')), steps('network').zoneId, '')]"
+    }
+  }
+}

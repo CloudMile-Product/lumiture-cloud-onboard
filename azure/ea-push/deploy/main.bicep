@@ -1,0 +1,312 @@
+// LumiTure ea-push, complete deployment: identity, Function App (Flex Consumption), code, settings, roles and
+// Event Grid. Run it again to update settings or code; delete the Function App and run it again to rebuild.
+//
+// azuredeploy.json is generated from this file by build.sh. Do not edit it by hand.
+
+targetScope = 'resourceGroup'
+
+// --- Function ---
+@description('Globally unique Function App name.')
+@minLength(2)
+@maxLength(58)
+param functionAppName string
+
+@description('Region. With VNet integration it must be the region of the VNet.')
+param location string = resourceGroup().location
+
+@description('URL of the ready-to-run package (released-package.zip). Change the version in the URL to update the code.')
+param packageUri string = 'https://github.com/CloudMile-Product/lumiture-cloud-onboard/releases/download/ea-push-v1.1.0/released-package.zip'
+
+// --- Export to read ---
+@description('Storage account the Cost Management export writes to.')
+param exportStorageAccountName string
+
+@description('Resource group of that storage account.')
+param exportStorageResourceGroup string = resourceGroup().name
+
+@description('Container the export writes to.')
+param exportContainerName string
+
+@description('Actual cost export: directory + export name, for example cost/daily-actual-cost/.')
+param sourcePrefix string
+
+@description('Optional FOCUS export: directory + export name, for example cost/daily-focus-cost/. Empty: not used.')
+param focusSourcePrefix string = ''
+
+@description('Name of the storage account\'s existing Event Grid system topic. Empty: create one. An account can have only one.')
+param existingSystemTopicName string = ''
+
+// --- What to send, and where ---
+@description('Tenant ID exactly as registered in LumiTure.')
+param customerTenantId string = tenant().tenantId
+
+@description('Subscription IDs to send, comma-separated, exactly as registered in LumiTure.')
+@minLength(36)
+param allowedSubscriptionIds string
+
+@description('From LumiTure: storage account that receives the files.')
+param lumitureStorageAccount string
+
+@description('From LumiTure: container that receives the files.')
+param lumitureContainer string
+
+@description('From LumiTure: LumiTure\'s tenant ID.')
+param lumitureTenantId string
+
+// --- Upload identity (your multitenant app) ---
+@description('Application (client) ID of your upload app.')
+param uploadClientId string
+
+@description('Key Vault holding the upload app\'s client secret. Recommended. Empty: use uploadClientSecret.')
+param keyVaultName string = ''
+
+@description('Resource group of the Key Vault.')
+param keyVaultResourceGroup string = resourceGroup().name
+
+@description('Name of the secret in the Key Vault.')
+param keyVaultSecretName string = 'lumiture-ea-push'
+
+@description('Client secret, only when no Key Vault is used. Stored as an app setting.')
+@secure()
+param uploadClientSecret string = ''
+
+// --- Private network (optional) ---
+@description('Subnet for the Function\'s outbound traffic: delegated to Microsoft.App/environments, /27 or larger, not used by anything else. Empty: no VNet.')
+param functionSubnetId string = ''
+
+@description('Subnet for private endpoints. Set it when storage accounts must not allow public access. Needs functionSubnetId.')
+param privateEndpointSubnetId string = ''
+
+@description('Create a private endpoint for the export storage account. Turn off when the VNet can already reach it.')
+param createExportPrivateEndpoint bool = true
+
+@description('Existing privatelink.blob.core.windows.net zone, already linked to the VNet. Empty: create the zone and link it.')
+param blobPrivateDnsZoneId string = ''
+
+var usePrivate = !empty(privateEndpointSubnetId)
+var hostStorageName = 'eapush${uniqueString(resourceGroup().id, functionAppName)}'
+var packageContainer = 'app-package'
+var vnetId = usePrivate ? split(privateEndpointSubnetId, '/subnets/')[0] : ''
+var secretSetting = empty(keyVaultName) ? uploadClientSecret : '@Microsoft.KeyVault(VaultName=${keyVaultName};SecretName=${keyVaultSecretName})'
+var storageBlobDataOwner = 'b7e6dc6d-f1e8-4753-8033-0f276bb0955b'
+var tags = { app: 'lumiture-ea-push' }
+
+// A user-assigned identity keeps its ID and roles when the Function App is deleted and rebuilt.
+resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: '${functionAppName}-id'
+  location: location
+  tags: tags
+}
+
+resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
+  name: '${functionAppName}-logs'
+  location: location
+  tags: tags
+  properties: {
+    sku: { name: 'PerGB2018' }
+    retentionInDays: 30
+  }
+}
+
+resource insights 'Microsoft.Insights/components@2020-02-02' = {
+  name: functionAppName
+  location: location
+  tags: tags
+  kind: 'web'
+  properties: {
+    Application_Type: 'web'
+    WorkspaceResourceId: logs.id
+  }
+}
+
+// The Function's own storage: host state and the code package. No keys, no public blobs.
+resource hostStorage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
+  name: hostStorageName
+  location: location
+  tags: tags
+  kind: 'StorageV2'
+  sku: { name: 'Standard_LRS' }
+  properties: {
+    allowBlobPublicAccess: false
+    allowSharedKeyAccess: false
+    minimumTlsVersion: 'TLS1_2'
+    supportsHttpsTrafficOnly: true
+    publicNetworkAccess: usePrivate ? 'Disabled' : 'Enabled'
+    networkAcls: {
+      defaultAction: usePrivate ? 'Deny' : 'Allow'
+      bypass: 'AzureServices'
+    }
+  }
+  resource blob 'blobServices' = {
+    name: 'default'
+    resource package 'containers' = {
+      name: packageContainer
+    }
+  }
+}
+
+resource hostStorageRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(hostStorage.id, identity.id, storageBlobDataOwner)
+  scope: hostStorage
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', storageBlobDataOwner)
+    principalId: identity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+module exportAccess 'modules/export-access.bicep' = {
+  name: '${take(functionAppName, 40)}-export-access'
+  scope: resourceGroup(exportStorageResourceGroup)
+  params: {
+    storageAccountName: exportStorageAccountName
+    containerName: exportContainerName
+    principalId: identity.properties.principalId
+  }
+}
+
+module secretAccess 'modules/secret-access.bicep' = if (!empty(keyVaultName)) {
+  name: '${take(functionAppName, 40)}-secret-access'
+  scope: resourceGroup(keyVaultResourceGroup)
+  params: {
+    keyVaultName: keyVaultName
+    secretName: keyVaultSecretName
+    principalId: identity.properties.principalId
+  }
+}
+
+module dns 'modules/dns-zone.bicep' = if (usePrivate && empty(blobPrivateDnsZoneId)) {
+  name: '${take(functionAppName, 40)}-dns'
+  params: {
+    vnetId: vnetId
+  }
+}
+
+module hostEndpoint 'modules/blob-endpoint.bicep' = if (usePrivate) {
+  name: '${take(functionAppName, 40)}-host-pe'
+  params: {
+    name: '${functionAppName}-host-blob'
+    location: location
+    storageAccountId: hostStorage.id
+    subnetId: privateEndpointSubnetId
+    dnsZoneId: empty(blobPrivateDnsZoneId) ? dns!.outputs.zoneId : blobPrivateDnsZoneId
+  }
+}
+
+module exportEndpoint 'modules/blob-endpoint.bicep' = if (usePrivate && createExportPrivateEndpoint) {
+  name: '${take(functionAppName, 40)}-export-pe'
+  params: {
+    name: '${functionAppName}-export-blob'
+    location: location
+    storageAccountId: exportAccess.outputs.storageAccountId
+    subnetId: privateEndpointSubnetId
+    dnsZoneId: empty(blobPrivateDnsZoneId) ? dns!.outputs.zoneId : blobPrivateDnsZoneId
+  }
+}
+
+resource plan 'Microsoft.Web/serverfarms@2024-04-01' = {
+  name: '${functionAppName}-plan'
+  location: location
+  tags: tags
+  kind: 'functionapp'
+  sku: {
+    tier: 'FlexConsumption'
+    name: 'FC1'
+  }
+  properties: {
+    reserved: true
+  }
+}
+
+resource app 'Microsoft.Web/sites@2024-04-01' = {
+  name: functionAppName
+  location: location
+  tags: tags
+  kind: 'functionapp,linux'
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: { '${identity.id}': {} }
+  }
+  properties: {
+    serverFarmId: plan.id
+    httpsOnly: true
+    keyVaultReferenceIdentity: identity.id
+    virtualNetworkSubnetId: empty(functionSubnetId) ? null : functionSubnetId
+    functionAppConfig: {
+      deployment: {
+        storage: {
+          type: 'blobContainer'
+          value: '${hostStorage.properties.primaryEndpoints.blob}${packageContainer}'
+          authentication: {
+            type: 'UserAssignedIdentity'
+            userAssignedIdentityResourceId: identity.id
+          }
+        }
+      }
+      runtime: {
+        name: 'python'
+        version: '3.12'
+      }
+      scaleAndConcurrency: {
+        instanceMemoryMB: 2048
+        maximumInstanceCount: 40
+      }
+    }
+    siteConfig: {
+      minTlsVersion: '1.2'
+      appSettings: [
+        { name: 'AzureWebJobsStorage__accountName', value: hostStorage.name }
+        { name: 'AzureWebJobsStorage__credential', value: 'managedidentity' }
+        { name: 'AzureWebJobsStorage__clientId', value: identity.properties.clientId }
+        { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: insights.properties.ConnectionString }
+        { name: 'AZURE_CLIENT_ID', value: identity.properties.clientId }
+        { name: 'SOURCE_ACCOUNT', value: exportStorageAccountName }
+        { name: 'SOURCE_CONTAINER', value: exportContainerName }
+        { name: 'SOURCE_PREFIX', value: sourcePrefix }
+        { name: 'FOCUS_SOURCE_PREFIX', value: focusSourcePrefix }
+        { name: 'CUSTOMER_TENANT_ID', value: customerTenantId }
+        { name: 'ALLOWED_SUBSCRIPTION_IDS', value: replace(allowedSubscriptionIds, ' ', '') }
+        { name: 'LUMITURE_STORAGE_ACCOUNT', value: lumitureStorageAccount }
+        { name: 'LUMITURE_CONTAINER', value: lumitureContainer }
+        { name: 'LUMITURE_AUTH_TENANT_ID', value: lumitureTenantId }
+        { name: 'LUMITURE_AUTH_CLIENT_ID', value: uploadClientId }
+        { name: 'LUMITURE_AUTH_CLIENT_SECRET', value: secretSetting }
+      ]
+    }
+  }
+  dependsOn: [
+    hostStorage::blob::package
+    hostStorageRole
+    hostEndpoint
+    exportEndpoint
+    secretAccess
+  ]
+}
+
+resource code 'Microsoft.Web/sites/extensions@2022-09-01' = {
+  parent: app
+  name: 'onedeploy'
+  #disable-next-line BCP187 // documented for Flex Consumption, missing from the type definition
+  properties: {
+    packageUri: packageUri
+    remoteBuild: false
+  }
+}
+
+module events 'modules/events.bicep' = {
+  name: '${take(functionAppName, 40)}-events'
+  scope: resourceGroup(exportStorageResourceGroup)
+  params: {
+    storageAccountName: exportStorageAccountName
+    storageLocation: exportAccess.outputs.storageLocation
+    containerName: exportContainerName
+    existingSystemTopicName: existingSystemTopicName
+    subscriptionName: 'lumiture-ea-push-${functionAppName}'
+    functionId: '${app.id}/functions/on_export_blob'
+  }
+  dependsOn: [ code ]
+}
+
+output functionAppName string = app.name
+output identityPrincipalId string = identity.properties.principalId
+output logsQuery string = 'traces | where message startswith "Run summary" | order by timestamp desc'
