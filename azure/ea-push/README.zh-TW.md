@@ -81,7 +81,7 @@ Cost Management 匯出 ──► 貴司 Storage Account ──(Event Grid: BlobC
 - 您在 Function、匯出 Storage Account 與 Key Vault 的資源群組具有 **Owner**，或 Contributor 加上 Role Based Access Control Administrator。範本會在這三處指派角色。
 - 匯出 Storage Account、Key Vault、VNet（若使用）與 Function 在同一個訂閱。
 - 使用 VNet 時，還需要兩個子網路的 `join` 權限；由範本建立 DNS 區域時需要 VNet 的 `join` 權限，使用既有區域時需要該區域的 `join` 權限。VNet 的 Network Contributor 與該區域的 Private DNS Zone Contributor 已包含這些權限。
-- 訂閱已註冊下列資源提供者：`Microsoft.App`、`Microsoft.Web`、`Microsoft.Storage`、`Microsoft.EventGrid`、`Microsoft.ManagedIdentity`、`Microsoft.Insights`、`Microsoft.OperationalInsights`，使用 VNet 時另需 `Microsoft.Network`。註冊需要訂閱層級的權限，只有資源群組的權限不夠。
+- 訂閱已註冊下列資源提供者：`Microsoft.Web`、`Microsoft.Storage`、`Microsoft.EventGrid`、`Microsoft.ManagedIdentity`、`Microsoft.Insights`、`Microsoft.OperationalInsights`，使用 VNet 時另需 `Microsoft.App` 與 `Microsoft.Network`。註冊需要訂閱層級的權限，只有資源群組的權限不夠。
 - 若貴司的 Azure Policy 要求標籤，請以命令列部署並傳入 `tags`：表單沒有這個欄位。
 
 按鈕使用已發布的版本 `ea-push-v1.1.0`，不是最新的程式碼。若要先檢查程式套件，請從該 release 下載，並比對其中列出的 SHA-256；也可以自行存放一份，以命令列部署時用 `packageUri` 指定網址。該網址不可包含權杖（例如 SAS），因為部署歷程會顯示它。
@@ -173,7 +173,7 @@ FOCUS_SOURCE_PREFIX=<FOCUS 匯出的對應路徑，例如 cost/daily-focus-cost/
 FN=<全域唯一的 Function App 名稱>
 FN_STORAGE=<Function 主機用的新 Storage Account 名稱>
 
-git clone https://github.com/CloudMile-Product/lumiture-cloud-onboard.git
+git clone --branch ea-push-v1.1.0 --depth 1 https://github.com/CloudMile-Product/lumiture-cloud-onboard.git
 cd lumiture-cloud-onboard/azure/ea-push
 
 # 0. 資源提供者（每個訂閱一次；已註冊則不影響）
