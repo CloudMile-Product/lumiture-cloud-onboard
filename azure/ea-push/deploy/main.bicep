@@ -8,14 +8,17 @@ targetScope = 'resourceGroup'
 // --- Function ---
 @description('Globally unique Function App name.')
 @minLength(2)
-@maxLength(58)
+@maxLength(47) // longest derived name: the event subscription, 64
 param functionAppName string
 
 @description('Region. With VNet integration it must be the region of the VNet.')
 param location string = resourceGroup().location
 
-@description('URL of the ready-to-run package (released-package.zip). Change the version in the URL to update the code.')
+@description('URL of the ready-to-run package (released-package.zip), without a token: deployment history keeps it readable. Change the version in the URL to update the code.')
 param packageUri string = 'https://github.com/CloudMile-Product/lumiture-cloud-onboard/releases/download/ea-push-v1.1.0/released-package.zip'
+
+@description('Extra tags for every resource, for example when your Azure Policy requires them.')
+param tags object = {}
 
 // --- Export to read ---
 @description('Storage account the Cost Management export writes to.')
@@ -33,7 +36,7 @@ param sourcePrefix string
 @description('Optional FOCUS export: directory + export name, for example cost/daily-focus-cost/. Empty: not used.')
 param focusSourcePrefix string = ''
 
-@description('Name of the storage account\'s existing Event Grid system topic. Empty: create one. An account can have only one.')
+@description('Name of the storage account\'s existing Event Grid system topic. Empty: create <account>-topic. An account can have only one topic, so deployment fails when it has another one and this is empty.')
 param existingSystemTopicName string = ''
 
 // --- What to send, and where ---
@@ -74,7 +77,7 @@ param uploadClientSecret string = ''
 @description('Subnet for the Function\'s outbound traffic: delegated to Microsoft.App/environments, /27 or larger, not used by anything else. Empty: no VNet.')
 param functionSubnetId string = ''
 
-@description('Subnet for private endpoints. Set it when storage accounts must not allow public access. Needs functionSubnetId.')
+@description('Subnet for private endpoints, not the Function\'s subnet. Set it when storage accounts must not allow public access. Needs functionSubnetId.')
 param privateEndpointSubnetId string = ''
 
 @description('Create a private endpoint for the export storage account. Turn off when the VNet can already reach it.')
@@ -84,24 +87,44 @@ param createExportPrivateEndpoint bool = true
 param blobPrivateDnsZoneId string = ''
 
 var usePrivate = !empty(privateEndpointSubnetId)
-var hostStorageName = 'eapush${uniqueString(resourceGroup().id, functionAppName)}'
+var hostStorageName = 'eapush${uniqueString(resourceGroup().id, toLower(functionAppName))}'
 var packageContainer = 'app-package'
 var vnetId = usePrivate ? split(privateEndpointSubnetId, '/subnets/')[0] : ''
-var secretSetting = empty(keyVaultName) ? uploadClientSecret : '@Microsoft.KeyVault(VaultName=${keyVaultName};SecretName=${keyVaultSecretName})'
-var storageBlobDataOwner = 'b7e6dc6d-f1e8-4753-8033-0f276bb0955b'
-var tags = { app: 'lumiture-ea-push' }
+var secretSetting = !empty(keyVaultName)
+  ? '@Microsoft.KeyVault(VaultName=${keyVaultName};SecretName=${keyVaultSecretName})'
+  : !empty(uploadClientSecret) ? uploadClientSecret : fail('Set keyVaultName or uploadClientSecret.')
+
+// The Function rejects these on every run, so stop them before anything is created.
+var subscriptionIds = filter(split(replace(allowedSubscriptionIds, ' ', ''), ','), id => !empty(id))
+var allowedSetting = empty(subscriptionIds) || !empty(filter(subscriptionIds, id => length(id) != 36))
+  ? fail('allowedSubscriptionIds must be subscription IDs separated by commas.')
+  : length(union(map(subscriptionIds, id => toLower(id)), [])) == length(subscriptionIds)
+    ? join(subscriptionIds, ',')
+    : fail('allowedSubscriptionIds lists a subscription more than once.')
+var actualPath = startsWith(trim(sourcePrefix), '/') ? substring(trim(sourcePrefix), 1) : trim(sourcePrefix)
+var focusPath = startsWith(trim(focusSourcePrefix), '/') ? substring(trim(focusSourcePrefix), 1) : trim(focusSourcePrefix)
+var actualFolder = empty(actualPath) ? fail('sourcePrefix must name the folder of the export.') : endsWith(actualPath, '/') ? actualPath : '${actualPath}/'
+var focusFolder = empty(focusPath) || endsWith(focusPath, '/') ? focusPath : '${focusPath}/'
+// Blob paths are case-sensitive; startsWith() is not.
+var focusSetting = empty(focusFolder) || !(take(actualFolder, length(focusFolder)) == focusFolder || take(focusFolder, length(actualFolder)) == actualFolder)
+  ? focusFolder
+  : fail('sourcePrefix and focusSourcePrefix must be separate folders.')
+var outboundSubnetId = usePrivate && (empty(functionSubnetId) || toLower(functionSubnetId) == toLower(privateEndpointSubnetId))
+  ? fail('privateEndpointSubnetId needs functionSubnetId, and they must be two different subnets.')
+  : functionSubnetId
+var allTags = union({ app: 'lumiture-ea-push' }, tags)
 
 // A user-assigned identity keeps its ID and roles when the Function App is deleted and rebuilt.
 resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: '${functionAppName}-id'
   location: location
-  tags: tags
+  tags: allTags
 }
 
 resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   name: '${functionAppName}-logs'
   location: location
-  tags: tags
+  tags: allTags
   properties: {
     sku: { name: 'PerGB2018' }
     retentionInDays: 30
@@ -111,7 +134,7 @@ resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
 resource insights 'Microsoft.Insights/components@2020-02-02' = {
   name: functionAppName
   location: location
-  tags: tags
+  tags: allTags
   kind: 'web'
   properties: {
     Application_Type: 'web'
@@ -123,7 +146,7 @@ resource insights 'Microsoft.Insights/components@2020-02-02' = {
 resource hostStorage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   name: hostStorageName
   location: location
-  tags: tags
+  tags: allTags
   kind: 'StorageV2'
   sku: { name: 'Standard_LRS' }
   properties: {
@@ -145,13 +168,11 @@ resource hostStorage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   }
 }
 
-resource hostStorageRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(hostStorage.id, identity.id, storageBlobDataOwner)
-  scope: hostStorage
-  properties: {
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', storageBlobDataOwner)
+module hostAccess 'modules/host-access.bicep' = {
+  name: '${take(functionAppName, 40)}-host-access'
+  params: {
+    storageAccountName: hostStorage.name
     principalId: identity.properties.principalId
-    principalType: 'ServicePrincipal'
   }
 }
 
@@ -179,6 +200,7 @@ module dns 'modules/dns-zone.bicep' = if (usePrivate && empty(blobPrivateDnsZone
   name: '${take(functionAppName, 40)}-dns'
   params: {
     vnetId: vnetId
+    tags: allTags
   }
 }
 
@@ -187,6 +209,7 @@ module hostEndpoint 'modules/blob-endpoint.bicep' = if (usePrivate) {
   params: {
     name: '${functionAppName}-host-blob'
     location: location
+    tags: allTags
     storageAccountId: hostStorage.id
     subnetId: privateEndpointSubnetId
     dnsZoneId: empty(blobPrivateDnsZoneId) ? dns!.outputs.zoneId : blobPrivateDnsZoneId
@@ -198,6 +221,7 @@ module exportEndpoint 'modules/blob-endpoint.bicep' = if (usePrivate && createEx
   params: {
     name: '${functionAppName}-export-blob'
     location: location
+    tags: allTags
     storageAccountId: exportAccess.outputs.storageAccountId
     subnetId: privateEndpointSubnetId
     dnsZoneId: empty(blobPrivateDnsZoneId) ? dns!.outputs.zoneId : blobPrivateDnsZoneId
@@ -207,7 +231,7 @@ module exportEndpoint 'modules/blob-endpoint.bicep' = if (usePrivate && createEx
 resource plan 'Microsoft.Web/serverfarms@2024-04-01' = {
   name: '${functionAppName}-plan'
   location: location
-  tags: tags
+  tags: allTags
   kind: 'functionapp'
   sku: {
     tier: 'FlexConsumption'
@@ -221,7 +245,7 @@ resource plan 'Microsoft.Web/serverfarms@2024-04-01' = {
 resource app 'Microsoft.Web/sites@2024-04-01' = {
   name: functionAppName
   location: location
-  tags: tags
+  tags: allTags
   kind: 'functionapp,linux'
   identity: {
     type: 'UserAssigned'
@@ -231,7 +255,7 @@ resource app 'Microsoft.Web/sites@2024-04-01' = {
     serverFarmId: plan.id
     httpsOnly: true
     keyVaultReferenceIdentity: identity.id
-    virtualNetworkSubnetId: empty(functionSubnetId) ? null : functionSubnetId
+    virtualNetworkSubnetId: empty(outboundSubnetId) ? null : outboundSubnetId // null keeps an existing VNet: detaching breaks later code installs
     functionAppConfig: {
       deployment: {
         storage: {
@@ -262,10 +286,10 @@ resource app 'Microsoft.Web/sites@2024-04-01' = {
         { name: 'AZURE_CLIENT_ID', value: identity.properties.clientId }
         { name: 'SOURCE_ACCOUNT', value: exportStorageAccountName }
         { name: 'SOURCE_CONTAINER', value: exportContainerName }
-        { name: 'SOURCE_PREFIX', value: sourcePrefix }
-        { name: 'FOCUS_SOURCE_PREFIX', value: focusSourcePrefix }
+        { name: 'SOURCE_PREFIX', value: actualFolder }
+        { name: 'FOCUS_SOURCE_PREFIX', value: focusSetting }
         { name: 'CUSTOMER_TENANT_ID', value: customerTenantId }
-        { name: 'ALLOWED_SUBSCRIPTION_IDS', value: replace(allowedSubscriptionIds, ' ', '') }
+        { name: 'ALLOWED_SUBSCRIPTION_IDS', value: allowedSetting }
         { name: 'LUMITURE_STORAGE_ACCOUNT', value: lumitureStorageAccount }
         { name: 'LUMITURE_CONTAINER', value: lumitureContainer }
         { name: 'LUMITURE_AUTH_TENANT_ID', value: lumitureTenantId }
@@ -276,7 +300,7 @@ resource app 'Microsoft.Web/sites@2024-04-01' = {
   }
   dependsOn: [
     hostStorage::blob::package
-    hostStorageRole
+    hostAccess
     hostEndpoint
     exportEndpoint
     secretAccess
@@ -298,7 +322,9 @@ module events 'modules/events.bicep' = {
   scope: resourceGroup(exportStorageResourceGroup)
   params: {
     storageAccountName: exportStorageAccountName
+    storageAccountId: exportAccess.outputs.storageAccountId
     storageLocation: exportAccess.outputs.storageLocation
+    tags: allTags
     containerName: exportContainerName
     existingSystemTopicName: existingSystemTopicName
     subscriptionName: 'lumiture-ea-push-${functionAppName}'
@@ -308,5 +334,6 @@ module events 'modules/events.bicep' = {
 }
 
 output functionAppName string = app.name
+output hostStorageName string = hostStorage.name
 output identityPrincipalId string = identity.properties.principalId
 output logsQuery string = 'traces | where message startswith "Run summary" | order by timestamp desc'
