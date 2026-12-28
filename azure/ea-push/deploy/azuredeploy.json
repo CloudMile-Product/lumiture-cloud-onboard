@@ -1,0 +1,939 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.44.1.10279",
+      "templateHash": "7909217516133577876"
+    }
+  },
+  "parameters": {
+    "functionAppName": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 58,
+      "metadata": {
+        "description": "Globally unique Function App name."
+      }
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Region. With VNet integration it must be the region of the VNet."
+      }
+    },
+    "packageUri": {
+      "type": "string",
+      "defaultValue": "https://github.com/CloudMile-Product/lumiture-cloud-onboard/releases/download/ea-push-v1.1.0/released-package.zip",
+      "metadata": {
+        "description": "URL of the ready-to-run package (released-package.zip). Change the version in the URL to update the code."
+      }
+    },
+    "exportStorageAccountName": {
+      "type": "string",
+      "metadata": {
+        "description": "Storage account the Cost Management export writes to."
+      }
+    },
+    "exportStorageResourceGroup": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().name]",
+      "metadata": {
+        "description": "Resource group of that storage account."
+      }
+    },
+    "exportContainerName": {
+      "type": "string",
+      "metadata": {
+        "description": "Container the export writes to."
+      }
+    },
+    "sourcePrefix": {
+      "type": "string",
+      "metadata": {
+        "description": "Actual cost export: directory + export name, for example cost/daily-actual-cost/."
+      }
+    },
+    "focusSourcePrefix": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional FOCUS export: directory + export name, for example cost/daily-focus-cost/. Empty: not used."
+      }
+    },
+    "existingSystemTopicName": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Name of the storage account's existing Event Grid system topic. Empty: create one. An account can have only one."
+      }
+    },
+    "customerTenantId": {
+      "type": "string",
+      "defaultValue": "[tenant().tenantId]",
+      "metadata": {
+        "description": "Tenant ID exactly as registered in LumiTure."
+      }
+    },
+    "allowedSubscriptionIds": {
+      "type": "string",
+      "minLength": 36,
+      "metadata": {
+        "description": "Subscription IDs to send, comma-separated, exactly as registered in LumiTure."
+      }
+    },
+    "lumitureStorageAccount": {
+      "type": "string",
+      "metadata": {
+        "description": "From LumiTure: storage account that receives the files."
+      }
+    },
+    "lumitureContainer": {
+      "type": "string",
+      "metadata": {
+        "description": "From LumiTure: container that receives the files."
+      }
+    },
+    "lumitureTenantId": {
+      "type": "string",
+      "metadata": {
+        "description": "From LumiTure: LumiTure's tenant ID."
+      }
+    },
+    "uploadClientId": {
+      "type": "string",
+      "metadata": {
+        "description": "Application (client) ID of your upload app."
+      }
+    },
+    "keyVaultName": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Key Vault holding the upload app's client secret. Recommended. Empty: use uploadClientSecret."
+      }
+    },
+    "keyVaultResourceGroup": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().name]",
+      "metadata": {
+        "description": "Resource group of the Key Vault."
+      }
+    },
+    "keyVaultSecretName": {
+      "type": "string",
+      "defaultValue": "lumiture-ea-push",
+      "metadata": {
+        "description": "Name of the secret in the Key Vault."
+      }
+    },
+    "uploadClientSecret": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Client secret, only when no Key Vault is used. Stored as an app setting."
+      }
+    },
+    "functionSubnetId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Subnet for the Function's outbound traffic: delegated to Microsoft.App/environments, /27 or larger, not used by anything else. Empty: no VNet."
+      }
+    },
+    "privateEndpointSubnetId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Subnet for private endpoints. Set it when storage accounts must not allow public access. Needs functionSubnetId."
+      }
+    },
+    "createExportPrivateEndpoint": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Create a private endpoint for the export storage account. Turn off when the VNet can already reach it."
+      }
+    },
+    "blobPrivateDnsZoneId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Existing privatelink.blob.core.windows.net zone, already linked to the VNet. Empty: create the zone and link it."
+      }
+    }
+  },
+  "variables": {
+    "usePrivate": "[not(empty(parameters('privateEndpointSubnetId')))]",
+    "hostStorageName": "[format('eapush{0}', uniqueString(resourceGroup().id, parameters('functionAppName')))]",
+    "packageContainer": "app-package",
+    "vnetId": "[if(variables('usePrivate'), split(parameters('privateEndpointSubnetId'), '/subnets/')[0], '')]",
+    "secretSetting": "[if(empty(parameters('keyVaultName')), parameters('uploadClientSecret'), format('@Microsoft.KeyVault(VaultName={0};SecretName={1})', parameters('keyVaultName'), parameters('keyVaultSecretName')))]",
+    "storageBlobDataOwner": "b7e6dc6d-f1e8-4753-8033-0f276bb0955b",
+    "tags": {
+      "app": "lumiture-ea-push"
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+      "apiVersion": "2023-05-01",
+      "name": "[format('{0}/{1}/{2}', variables('hostStorageName'), 'default', variables('packageContainer'))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('hostStorageName'), 'default')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts/blobServices",
+      "apiVersion": "2023-05-01",
+      "name": "[format('{0}/{1}', variables('hostStorageName'), 'default')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('hostStorageName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "[format('{0}-id', parameters('functionAppName'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces",
+      "apiVersion": "2023-09-01",
+      "name": "[format('{0}-logs', parameters('functionAppName'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "sku": {
+          "name": "PerGB2018"
+        },
+        "retentionInDays": 30
+      }
+    },
+    {
+      "type": "Microsoft.Insights/components",
+      "apiVersion": "2020-02-02",
+      "name": "[parameters('functionAppName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "kind": "web",
+      "properties": {
+        "Application_Type": "web",
+        "WorkspaceResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', parameters('functionAppName')))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', parameters('functionAppName')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2023-05-01",
+      "name": "[variables('hostStorageName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "kind": "StorageV2",
+      "sku": {
+        "name": "Standard_LRS"
+      },
+      "properties": {
+        "allowBlobPublicAccess": false,
+        "allowSharedKeyAccess": false,
+        "minimumTlsVersion": "TLS1_2",
+        "supportsHttpsTrafficOnly": true,
+        "publicNetworkAccess": "[if(variables('usePrivate'), 'Disabled', 'Enabled')]",
+        "networkAcls": {
+          "defaultAction": "[if(variables('usePrivate'), 'Deny', 'Allow')]",
+          "bypass": "AzureServices"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.Storage/storageAccounts', variables('hostStorageName'))]",
+      "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', variables('hostStorageName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-id', parameters('functionAppName'))), variables('storageBlobDataOwner'))]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('storageBlobDataOwner'))]",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-id', parameters('functionAppName'))), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('hostStorageName'))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-id', parameters('functionAppName')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Web/serverfarms",
+      "apiVersion": "2024-04-01",
+      "name": "[format('{0}-plan', parameters('functionAppName'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "kind": "functionapp",
+      "sku": {
+        "tier": "FlexConsumption",
+        "name": "FC1"
+      },
+      "properties": {
+        "reserved": true
+      }
+    },
+    {
+      "type": "Microsoft.Web/sites",
+      "apiVersion": "2024-04-01",
+      "name": "[parameters('functionAppName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "kind": "functionapp,linux",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-id', parameters('functionAppName'))))]": {}
+        }
+      },
+      "properties": {
+        "serverFarmId": "[resourceId('Microsoft.Web/serverfarms', format('{0}-plan', parameters('functionAppName')))]",
+        "httpsOnly": true,
+        "keyVaultReferenceIdentity": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-id', parameters('functionAppName')))]",
+        "virtualNetworkSubnetId": "[if(empty(parameters('functionSubnetId')), null(), parameters('functionSubnetId'))]",
+        "functionAppConfig": {
+          "deployment": {
+            "storage": {
+              "type": "blobContainer",
+              "value": "[format('{0}{1}', reference(resourceId('Microsoft.Storage/storageAccounts', variables('hostStorageName')), '2023-05-01').primaryEndpoints.blob, variables('packageContainer'))]",
+              "authentication": {
+                "type": "UserAssignedIdentity",
+                "userAssignedIdentityResourceId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-id', parameters('functionAppName')))]"
+              }
+            }
+          },
+          "runtime": {
+            "name": "python",
+            "version": "3.12"
+          },
+          "scaleAndConcurrency": {
+            "instanceMemoryMB": 2048,
+            "maximumInstanceCount": 40
+          }
+        },
+        "siteConfig": {
+          "minTlsVersion": "1.2",
+          "appSettings": [
+            {
+              "name": "AzureWebJobsStorage__accountName",
+              "value": "[variables('hostStorageName')]"
+            },
+            {
+              "name": "AzureWebJobsStorage__credential",
+              "value": "managedidentity"
+            },
+            {
+              "name": "AzureWebJobsStorage__clientId",
+              "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-id', parameters('functionAppName'))), '2023-01-31').clientId]"
+            },
+            {
+              "name": "APPLICATIONINSIGHTS_CONNECTION_STRING",
+              "value": "[reference(resourceId('Microsoft.Insights/components', parameters('functionAppName')), '2020-02-02').ConnectionString]"
+            },
+            {
+              "name": "AZURE_CLIENT_ID",
+              "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-id', parameters('functionAppName'))), '2023-01-31').clientId]"
+            },
+            {
+              "name": "SOURCE_ACCOUNT",
+              "value": "[parameters('exportStorageAccountName')]"
+            },
+            {
+              "name": "SOURCE_CONTAINER",
+              "value": "[parameters('exportContainerName')]"
+            },
+            {
+              "name": "SOURCE_PREFIX",
+              "value": "[parameters('sourcePrefix')]"
+            },
+            {
+              "name": "FOCUS_SOURCE_PREFIX",
+              "value": "[parameters('focusSourcePrefix')]"
+            },
+            {
+              "name": "CUSTOMER_TENANT_ID",
+              "value": "[parameters('customerTenantId')]"
+            },
+            {
+              "name": "ALLOWED_SUBSCRIPTION_IDS",
+              "value": "[replace(parameters('allowedSubscriptionIds'), ' ', '')]"
+            },
+            {
+              "name": "LUMITURE_STORAGE_ACCOUNT",
+              "value": "[parameters('lumitureStorageAccount')]"
+            },
+            {
+              "name": "LUMITURE_CONTAINER",
+              "value": "[parameters('lumitureContainer')]"
+            },
+            {
+              "name": "LUMITURE_AUTH_TENANT_ID",
+              "value": "[parameters('lumitureTenantId')]"
+            },
+            {
+              "name": "LUMITURE_AUTH_CLIENT_ID",
+              "value": "[parameters('uploadClientId')]"
+            },
+            {
+              "name": "LUMITURE_AUTH_CLIENT_SECRET",
+              "value": "[variables('secretSetting')]"
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', format('{0}-export-pe', take(parameters('functionAppName'), 40)))]",
+        "[resourceId('Microsoft.Resources/deployments', format('{0}-host-pe', take(parameters('functionAppName'), 40)))]",
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('hostStorageName'))]",
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('hostStorageName'), 'default', variables('packageContainer'))]",
+        "[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts', variables('hostStorageName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts', variables('hostStorageName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-id', parameters('functionAppName'))), variables('storageBlobDataOwner')))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-id', parameters('functionAppName')))]",
+        "[resourceId('Microsoft.Insights/components', parameters('functionAppName'))]",
+        "[resourceId('Microsoft.Web/serverfarms', format('{0}-plan', parameters('functionAppName')))]",
+        "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('keyVaultResourceGroup')), 'Microsoft.Resources/deployments', format('{0}-secret-access', take(parameters('functionAppName'), 40)))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Web/sites/extensions",
+      "apiVersion": "2022-09-01",
+      "name": "[format('{0}/{1}', parameters('functionAppName'), 'onedeploy')]",
+      "properties": {
+        "packageUri": "[parameters('packageUri')]",
+        "remoteBuild": false
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/sites', parameters('functionAppName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[format('{0}-export-access', take(parameters('functionAppName'), 40))]",
+      "resourceGroup": "[parameters('exportStorageResourceGroup')]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "storageAccountName": {
+            "value": "[parameters('exportStorageAccountName')]"
+          },
+          "containerName": {
+            "value": "[parameters('exportContainerName')]"
+          },
+          "principalId": {
+            "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-id', parameters('functionAppName'))), '2023-01-31').principalId]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "7290644500521936210"
+            }
+          },
+          "parameters": {
+            "storageAccountName": {
+              "type": "string"
+            },
+            "containerName": {
+              "type": "string"
+            },
+            "principalId": {
+              "type": "string"
+            }
+          },
+          "variables": {
+            "storageBlobDataReader": "2a2b9908-6ea1-4ae2-8e65-a410df84e7d1"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', parameters('storageAccountName'), 'default', parameters('containerName'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', parameters('storageAccountName'), 'default', parameters('containerName')), parameters('principalId'), variables('storageBlobDataReader'))]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('storageBlobDataReader'))]",
+                "principalId": "[parameters('principalId')]",
+                "principalType": "ServicePrincipal"
+              }
+            }
+          ],
+          "outputs": {
+            "storageAccountId": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]"
+            },
+            "storageLocation": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), '2023-05-01', 'full').location]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-id', parameters('functionAppName')))]"
+      ]
+    },
+    {
+      "condition": "[not(empty(parameters('keyVaultName')))]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[format('{0}-secret-access', take(parameters('functionAppName'), 40))]",
+      "resourceGroup": "[parameters('keyVaultResourceGroup')]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "keyVaultName": {
+            "value": "[parameters('keyVaultName')]"
+          },
+          "secretName": {
+            "value": "[parameters('keyVaultSecretName')]"
+          },
+          "principalId": {
+            "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-id', parameters('functionAppName'))), '2023-01-31').principalId]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "11135182898120085699"
+            }
+          },
+          "parameters": {
+            "keyVaultName": {
+              "type": "string"
+            },
+            "secretName": {
+              "type": "string"
+            },
+            "principalId": {
+              "type": "string"
+            }
+          },
+          "variables": {
+            "keyVaultSecretsUser": "4633458b-17de-408a-b874-0445c86b69e6"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.KeyVault/vaults/secrets', parameters('keyVaultName'), parameters('secretName'))]",
+              "name": "[guid(resourceId('Microsoft.KeyVault/vaults/secrets', parameters('keyVaultName'), parameters('secretName')), parameters('principalId'), variables('keyVaultSecretsUser'))]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('keyVaultSecretsUser'))]",
+                "principalId": "[parameters('principalId')]",
+                "principalType": "ServicePrincipal"
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-id', parameters('functionAppName')))]"
+      ]
+    },
+    {
+      "condition": "[and(variables('usePrivate'), empty(parameters('blobPrivateDnsZoneId')))]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[format('{0}-dns', take(parameters('functionAppName'), 40))]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "vnetId": {
+            "value": "[variables('vnetId')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "5309240479821581678"
+            }
+          },
+          "parameters": {
+            "vnetId": {
+              "type": "string"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Network/privateDnsZones",
+              "apiVersion": "2020-06-01",
+              "name": "[format('privatelink.blob.{0}', environment().suffixes.storage)]",
+              "location": "global"
+            },
+            {
+              "type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
+              "apiVersion": "2020-06-01",
+              "name": "[format('{0}/{1}', format('privatelink.blob.{0}', environment().suffixes.storage), uniqueString(parameters('vnetId')))]",
+              "location": "global",
+              "properties": {
+                "registrationEnabled": false,
+                "virtualNetwork": {
+                  "id": "[parameters('vnetId')]"
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/privateDnsZones', format('privatelink.blob.{0}', environment().suffixes.storage))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "zoneId": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.Network/privateDnsZones', format('privatelink.blob.{0}', environment().suffixes.storage))]"
+            }
+          }
+        }
+      }
+    },
+    {
+      "condition": "[variables('usePrivate')]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[format('{0}-host-pe', take(parameters('functionAppName'), 40))]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "name": {
+            "value": "[format('{0}-host-blob', parameters('functionAppName'))]"
+          },
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "storageAccountId": {
+            "value": "[resourceId('Microsoft.Storage/storageAccounts', variables('hostStorageName'))]"
+          },
+          "subnetId": {
+            "value": "[parameters('privateEndpointSubnetId')]"
+          },
+          "dnsZoneId": "[if(empty(parameters('blobPrivateDnsZoneId')), createObject('value', reference(resourceId('Microsoft.Resources/deployments', format('{0}-dns', take(parameters('functionAppName'), 40))), '2025-04-01').outputs.zoneId.value), createObject('value', parameters('blobPrivateDnsZoneId')))]"
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "14813439577961230492"
+            }
+          },
+          "parameters": {
+            "name": {
+              "type": "string"
+            },
+            "location": {
+              "type": "string"
+            },
+            "storageAccountId": {
+              "type": "string"
+            },
+            "subnetId": {
+              "type": "string"
+            },
+            "dnsZoneId": {
+              "type": "string"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+              "apiVersion": "2023-11-01",
+              "name": "[format('{0}/{1}', parameters('name'), 'default')]",
+              "properties": {
+                "privateDnsZoneConfigs": [
+                  {
+                    "name": "blob",
+                    "properties": {
+                      "privateDnsZoneId": "[parameters('dnsZoneId')]"
+                    }
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Network/privateEndpoints",
+              "apiVersion": "2023-11-01",
+              "name": "[parameters('name')]",
+              "location": "[parameters('location')]",
+              "properties": {
+                "subnet": {
+                  "id": "[parameters('subnetId')]"
+                },
+                "privateLinkServiceConnections": [
+                  {
+                    "name": "[parameters('name')]",
+                    "properties": {
+                      "privateLinkServiceId": "[parameters('storageAccountId')]",
+                      "groupIds": [
+                        "blob"
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', format('{0}-dns', take(parameters('functionAppName'), 40)))]",
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('hostStorageName'))]"
+      ]
+    },
+    {
+      "condition": "[and(variables('usePrivate'), parameters('createExportPrivateEndpoint'))]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[format('{0}-export-pe', take(parameters('functionAppName'), 40))]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "name": {
+            "value": "[format('{0}-export-blob', parameters('functionAppName'))]"
+          },
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "storageAccountId": {
+            "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('exportStorageResourceGroup')), 'Microsoft.Resources/deployments', format('{0}-export-access', take(parameters('functionAppName'), 40))), '2025-04-01').outputs.storageAccountId.value]"
+          },
+          "subnetId": {
+            "value": "[parameters('privateEndpointSubnetId')]"
+          },
+          "dnsZoneId": "[if(empty(parameters('blobPrivateDnsZoneId')), createObject('value', reference(resourceId('Microsoft.Resources/deployments', format('{0}-dns', take(parameters('functionAppName'), 40))), '2025-04-01').outputs.zoneId.value), createObject('value', parameters('blobPrivateDnsZoneId')))]"
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "14813439577961230492"
+            }
+          },
+          "parameters": {
+            "name": {
+              "type": "string"
+            },
+            "location": {
+              "type": "string"
+            },
+            "storageAccountId": {
+              "type": "string"
+            },
+            "subnetId": {
+              "type": "string"
+            },
+            "dnsZoneId": {
+              "type": "string"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+              "apiVersion": "2023-11-01",
+              "name": "[format('{0}/{1}', parameters('name'), 'default')]",
+              "properties": {
+                "privateDnsZoneConfigs": [
+                  {
+                    "name": "blob",
+                    "properties": {
+                      "privateDnsZoneId": "[parameters('dnsZoneId')]"
+                    }
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Network/privateEndpoints",
+              "apiVersion": "2023-11-01",
+              "name": "[parameters('name')]",
+              "location": "[parameters('location')]",
+              "properties": {
+                "subnet": {
+                  "id": "[parameters('subnetId')]"
+                },
+                "privateLinkServiceConnections": [
+                  {
+                    "name": "[parameters('name')]",
+                    "properties": {
+                      "privateLinkServiceId": "[parameters('storageAccountId')]",
+                      "groupIds": [
+                        "blob"
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', format('{0}-dns', take(parameters('functionAppName'), 40)))]",
+        "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('exportStorageResourceGroup')), 'Microsoft.Resources/deployments', format('{0}-export-access', take(parameters('functionAppName'), 40)))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[format('{0}-events', take(parameters('functionAppName'), 40))]",
+      "resourceGroup": "[parameters('exportStorageResourceGroup')]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "storageAccountName": {
+            "value": "[parameters('exportStorageAccountName')]"
+          },
+          "storageLocation": {
+            "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('exportStorageResourceGroup')), 'Microsoft.Resources/deployments', format('{0}-export-access', take(parameters('functionAppName'), 40))), '2025-04-01').outputs.storageLocation.value]"
+          },
+          "containerName": {
+            "value": "[parameters('exportContainerName')]"
+          },
+          "existingSystemTopicName": {
+            "value": "[parameters('existingSystemTopicName')]"
+          },
+          "subscriptionName": {
+            "value": "[format('lumiture-ea-push-{0}', parameters('functionAppName'))]"
+          },
+          "functionId": {
+            "value": "[format('{0}/functions/on_export_blob', resourceId('Microsoft.Web/sites', parameters('functionAppName')))]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "10725253928724715754"
+            }
+          },
+          "parameters": {
+            "storageAccountName": {
+              "type": "string"
+            },
+            "storageLocation": {
+              "type": "string",
+              "metadata": {
+                "description": "Region of the storage account: a system topic must be in the same one."
+              }
+            },
+            "containerName": {
+              "type": "string"
+            },
+            "existingSystemTopicName": {
+              "type": "string"
+            },
+            "subscriptionName": {
+              "type": "string"
+            },
+            "functionId": {
+              "type": "string"
+            }
+          },
+          "resources": [
+            {
+              "condition": "[empty(parameters('existingSystemTopicName'))]",
+              "type": "Microsoft.EventGrid/systemTopics",
+              "apiVersion": "2022-06-15",
+              "name": "[format('{0}-topic', parameters('storageAccountName'))]",
+              "location": "[parameters('storageLocation')]",
+              "properties": {
+                "source": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
+                "topicType": "Microsoft.Storage.StorageAccounts"
+              }
+            },
+            {
+              "type": "Microsoft.EventGrid/systemTopics/eventSubscriptions",
+              "apiVersion": "2022-06-15",
+              "name": "[format('{0}/{1}', if(empty(parameters('existingSystemTopicName')), format('{0}-topic', parameters('storageAccountName')), parameters('existingSystemTopicName')), take(parameters('subscriptionName'), 64))]",
+              "properties": {
+                "destination": {
+                  "endpointType": "AzureFunction",
+                  "properties": {
+                    "resourceId": "[parameters('functionId')]"
+                  }
+                },
+                "filter": {
+                  "includedEventTypes": [
+                    "Microsoft.Storage.BlobCreated"
+                  ],
+                  "subjectBeginsWith": "[format('/blobServices/default/containers/{0}/blobs/', parameters('containerName'))]"
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.EventGrid/systemTopics', format('{0}-topic', parameters('storageAccountName')))]"
+              ]
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/sites', parameters('functionAppName'))]",
+        "[resourceId('Microsoft.Web/sites/extensions', parameters('functionAppName'), 'onedeploy')]",
+        "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('exportStorageResourceGroup')), 'Microsoft.Resources/deployments', format('{0}-export-access', take(parameters('functionAppName'), 40)))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "functionAppName": {
+      "type": "string",
+      "value": "[parameters('functionAppName')]"
+    },
+    "identityPrincipalId": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-id', parameters('functionAppName'))), '2023-01-31').principalId]"
+    },
+    "logsQuery": {
+      "type": "string",
+      "value": "traces | where message startswith \"Run summary\" | order by timestamp desc"
+    }
+  }
+}
