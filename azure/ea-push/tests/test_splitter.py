@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import splitter
-from splitter import BlobInfo, LockBusy, PointerConflict, parse_config, process_manifest
+from splitter import FOCUS, BlobInfo, LockBusy, PointerConflict, parse_config, parse_configs, process_manifest
 
 TENANT = "1111aaaa-2222-3333-4444-5555bbbbcccc"
 SUB_A = "aaaaaaaa-0000-0000-0000-000000000001"
@@ -527,13 +527,14 @@ def _event(path, container="export-src", account="custexport01", api="PutBlob"):
 ])
 def test_function_only_acts_on_finished_runs_of_the_configured_export(event, expected):
     import function_app
-    assert function_app.target_of(event, "custexport01", "export-src", PREFIX) == expected
+    target = function_app.target_of(event, "custexport01", "export-src", [CFG])
+    assert target == (expected and (CFG, expected))
 
 
 def test_non_trigger_under_the_prefix_is_logged(caplog):
     import function_app
     caplog.set_level("INFO")
-    assert function_app.target_of(_event(f"{RUN}/part_0_0001.csv.gz"), "custexport01", "export-src", PREFIX) is None
+    assert function_app.target_of(_event(f"{RUN}/part_0_0001.csv.gz"), "custexport01", "export-src", [CFG]) is None
     assert "Not a finished run" in caplog.text
 
 
@@ -549,6 +550,115 @@ def test_scheduled_cli_takes_the_newest_run_of_each_month():
     }
     assert splitter.latest_runs_per_month(stamps, stamps.__getitem__, PREFIX) == [
         f"{PREFIX}20261101-20261130/r2/manifest.json", f"{PREFIX}20261201-20261231/r4/manifest.json"]
+
+
+# --- FOCUS export -------------------------------------------------------------
+
+FOCUS_PREFIX = "cost/daily-focus-cost/"
+FOCUS_RUN = f"{FOCUS_PREFIX}20261201-20261231/run-f"
+FOCUS_MANIFEST = f"{FOCUS_RUN}/manifest.json"
+BOTH = parse_configs(TENANT, PREFIX, FOCUS_PREFIX, f"{SUB_A},{SUB_B}")
+FOCUS_CFG = BOTH[1]
+
+
+def _focus_source(sub_ids, header=("BilledCost", "SubAccountId", "x_ResourceGroupName")):
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(header)
+    w.writerows([i, sub, "rg"] for i, sub in enumerate(sub_ids))
+    part = f"{FOCUS_RUN}/part_0_0001.csv"
+    return MemSource({part: buf.getvalue().encode(), FOCUS_MANIFEST: json.dumps(
+        {"dataRowCount": len(sub_ids), "blobs": [{"blobName": part}]}).encode()})
+
+
+def test_focus_is_split_by_sub_account_into_its_own_folder():
+    dest = MemDest()
+    src = _focus_source([f"/subscriptions/{SUB_A}", f"/subscriptions/{SUB_A.upper()}", SUB_B,
+                         f"/subscriptions/{SUB_C}", "", "/providers/Microsoft.Billing/billingAccounts/1"])
+    summary = process_manifest(src, dest, FOCUS_CFG, FOCUS_MANIFEST, T0)
+    assert summary["cost_type"] == FOCUS
+    assert summary["subscriptions"] == {SUB_A: "published 1 part(s), 2 rows", SUB_B: "published 1 part(s), 1 rows"}
+    assert (summary["rows_not_allowed"], summary["rows_without_subscription"]) == (1, 2)
+    pointer = json.loads(dest.blobs[f"{TENANT}/{SUB_A}/202612/daily-focus-cost/_current.json"])
+    # Same part-path pattern LumiTure's loader accepts for FOCUS.
+    assert all(re.fullmatch(rf"{TENANT}/{SUB_A}/202612/_generations/daily-focus-cost/[0-9A-Za-z-]+/"
+                            r"daily-focus-cost_part_\d{4}\.csv(\.gz)?", p) for p in pointer["parts"])
+    assert not any("daily-actual-cost" in n for n in dest.blobs)
+
+
+def test_both_exports_publish_without_touching_each_other():
+    dest = MemDest()
+    process_manifest(_source(), dest, BOTH[0], MANIFEST, T0)
+    actual = {n: b for n, b in dest.blobs.items()}
+    out = process_manifest(_focus_source([SUB_A, SUB_B]), dest, FOCUS_CFG, FOCUS_MANIFEST, T0 - timedelta(hours=1))
+    assert all(v.startswith("published") for v in out["subscriptions"].values())  # not "a newer run"
+    assert all(dest.blobs[n] == b for n, b in actual.items())
+    again = process_manifest(_source(), dest, BOTH[0], MANIFEST, T0)
+    assert again["subscriptions"] == "already published"
+
+
+@pytest.mark.parametrize("cfg,src,trigger", [
+    (FOCUS_CFG, _focus_source([SUB_A], header=("Cost", "SubscriptionId", "rg")), FOCUS_MANIFEST),
+    (parse_config(TENANT, FOCUS_PREFIX, SUB_A), _focus_source([SUB_A]), FOCUS_MANIFEST),
+])
+def test_wrong_export_type_under_a_prefix_publishes_nothing(cfg, src, trigger):
+    dest = MemDest()
+    with pytest.raises(ValueError, match="so it is not a daily-(actual|focus)-cost export"):
+        process_manifest(src, dest, cfg, trigger, T0)
+    assert not any("_current.json" in n for n in dest.blobs)
+
+
+def test_focus_is_optional_and_folders_must_not_overlap():
+    assert [c.cost_type for c in parse_configs(TENANT, PREFIX, "", SUB_A)] == ["daily-actual-cost"]
+    for focus in (PREFIX, "cost/", f"{PREFIX}focus"):
+        with pytest.raises(ValueError, match="separate folders"):
+            parse_configs(TENANT, PREFIX, focus, SUB_A)
+
+
+def test_function_routes_each_event_to_its_export():
+    import function_app
+    route = lambda path: function_app.target_of(_event(path), "custexport01", "export-src", BOTH)
+    assert route(MANIFEST) == (BOTH[0], MANIFEST)
+    assert route(FOCUS_MANIFEST) == (FOCUS_CFG, FOCUS_MANIFEST)
+    assert route("cost/daily-amortized-cost/20261201-20261231/run/manifest.json") is None
+
+
+def test_settings_without_focus_keep_working(monkeypatch):
+    import azure_io
+    monkeypatch.setenv("CUSTOMER_TENANT_ID", TENANT)
+    monkeypatch.setenv("SOURCE_PREFIX", PREFIX)
+    monkeypatch.setenv("ALLOWED_SUBSCRIPTION_IDS", SUB_A)
+    monkeypatch.delenv("FOCUS_SOURCE_PREFIX", raising=False)
+    assert [c.source_prefix for c in azure_io.load_configs()] == [PREFIX]
+    monkeypatch.setenv("FOCUS_SOURCE_PREFIX", FOCUS_PREFIX)
+    assert [c.cost_type for c in azure_io.load_configs()] == ["daily-actual-cost", FOCUS]
+
+
+def _with_times(*sources):
+    src = MemSource({n: b for s in sources for n, b in s.blobs.items()})
+    src.modified = lambda name: T0
+    return src
+
+
+def test_scheduled_cli_runs_both_exports_and_a_failure_does_not_stop_the_other(caplog):
+    import cli
+    src = _with_times(_source({"dataRowCount": 6, "blobs": [{"blobName": f"{RUN}/part_1_0001.csv"}]}),
+                      _focus_source([SUB_A, SUB_B]))
+    runs = cli.scheduled_runs(src, BOTH)
+    assert [t for _, t in runs] == [f"{MANIFEST}", FOCUS_MANIFEST]
+    dest = MemDest()
+    with pytest.raises(SystemExit, match="1 run"):
+        cli.run_all(src, dest, runs)
+    assert f"{TENANT}/{SUB_A}/202612/daily-focus-cost/_current.json" in dest.blobs
+    assert not any("daily-actual-cost/_current" in n for n in dest.blobs)
+
+
+def test_scheduled_cli_reports_an_export_with_no_runs(caplog):
+    import cli
+    assert [c for c, _ in cli.scheduled_runs(_with_times(_source()), BOTH)] == [BOTH[0]]
+    assert FOCUS_PREFIX in caplog.text
+    with pytest.raises(SystemExit, match="No finished export run"):
+        cli.scheduled_runs(_with_times(), BOTH)
 
 
 # --- destination credential ----------------------------------------------------

@@ -3,6 +3,7 @@
 Destination contract (what LumiTure's loader reads), per tenant T, subscription S, month YYYYMM:
   T/S/YYYYMM/_generations/daily-actual-cost/<G>/daily-actual-cost_part_0000.csv.gz   (all parts first)
   T/S/YYYYMM/daily-actual-cost/_current.json                                       (written last)
+A FOCUS export is published the same way under daily-focus-cost.
 """
 
 from __future__ import annotations
@@ -23,7 +24,8 @@ from typing import BinaryIO, Callable, Iterable, Iterator, Protocol
 
 log = logging.getLogger("ea_export_push")
 
-COST_TYPE = "daily-actual-cost"
+ACTUAL = "daily-actual-cost"
+FOCUS = "daily-focus-cost"
 POINTER = "_current.json"
 GENERATIONS = "_generations"
 LOCKS = "_locks"
@@ -31,9 +33,11 @@ RUNS = "_runs"  # per-tenant record of the last fully published run per month
 TICK_ROWS = 100_000  # renew the lease at least this often while splitting
 ROWS_PER_PART = 500_000
 MAX_PARTS = 9999  # the loader accepts a four-digit part index
-SUBSCRIPTION_HEADERS = ("subscriptionid", "subscriptionguid")
+# Different columns per type, so a prefix that points at the wrong export fails instead of publishing.
+SUBSCRIPTION_HEADERS = {ACTUAL: ("subscriptionid", "subscriptionguid"), FOCUS: ("subaccountid",)}
 _MONTH_FOLDER_RE = re.compile(r"^(\d{8})-(\d{8})$")
 _GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_SUBSCRIPTION_RE = re.compile(r"^(?:/subscriptions/)?([0-9a-f-]{36})/?$", re.IGNORECASE)  # FOCUS uses the resource ID form
 _PART_FILE_RE = re.compile(r"^part_\d+_\d+\.csv(\.gz)?$", re.IGNORECASE)
 # Mirrors the generation charset LumiTure's loader accepts in part paths.
 _GENERATION_RE = re.compile(r"^[0-9A-Za-z-]+$")
@@ -75,9 +79,10 @@ class Config:
     tenant: str  # exactly as LumiTure registered it; the destination path root
     source_prefix: str  # export root, e.g. cost/daily-actual-cost/
     subscriptions: dict[str, str]  # lower-cased ID -> ID exactly as registered with LumiTure
+    cost_type: str = ACTUAL  # destination folder, and which column holds the subscription
 
 
-def parse_config(tenant: str, source_prefix: str, allowed_subscription_ids: str) -> Config:
+def parse_config(tenant: str, source_prefix: str, allowed_subscription_ids: str, cost_type: str = ACTUAL) -> Config:
     tenant = (tenant or "").strip()
     if not _GUID_RE.match(tenant):
         raise ValueError("CUSTOMER_TENANT_ID must be a tenant GUID")
@@ -96,7 +101,24 @@ def parse_config(tenant: str, source_prefix: str, allowed_subscription_ids: str)
     dupes = sorted({s for s in lowered if lowered.count(s) > 1})
     if dupes:
         raise ValueError(f"ALLOWED_SUBSCRIPTION_IDS lists the same subscription more than once: {dupes}")
-    return Config(tenant, prefix, dict(zip(lowered, subs)))
+    return Config(tenant, prefix, dict(zip(lowered, subs)), cost_type)
+
+
+def parse_configs(tenant: str, source_prefix: str, focus_source_prefix: str,
+                  allowed_subscription_ids: str) -> list[Config]:
+    """One Config per export: ActualCost always, FOCUS when its root is set."""
+    configs = [parse_config(tenant, source_prefix, allowed_subscription_ids)]
+    if (focus_source_prefix or "").strip():
+        configs.append(parse_config(tenant, focus_source_prefix, allowed_subscription_ids, FOCUS))
+        a, b = (c.source_prefix for c in configs)
+        if a.startswith(b) or b.startswith(a):
+            raise ValueError(f"SOURCE_PREFIX and FOCUS_SOURCE_PREFIX must be separate folders: {a!r}, {b!r}")
+    return configs
+
+
+def config_for(configs: Iterable[Config], blob_name: str) -> Config | None:
+    """The export whose finished run this blob marks, or None."""
+    return next((c for c in configs if is_run_trigger(blob_name, c.source_prefix)), None)
 
 
 @dataclass
@@ -256,7 +278,7 @@ class _PartWriter:
 
 
 def split_run(source: Source, parts: Iterable[str], workdir: str, subscriptions: dict[str, str],
-              tick: Callable[[], None] = lambda: None) -> SplitResult:
+              tick: Callable[[], None] = lambda: None, cost_type: str = ACTUAL) -> SplitResult:
     """Stream every part once; write one gzip CSV set per allowed subscription, same header as the source."""
     writers: dict[str, _PartWriter] = {}
     result = SplitResult()
@@ -272,9 +294,11 @@ def split_run(source: Source, parts: Iterable[str], workdir: str, subscriptions:
                 if header is None:
                     header = part_header
                     lowered = [h.strip().lower() for h in header]
-                    sub_idx = next((lowered.index(h) for h in SUBSCRIPTION_HEADERS if h in lowered), -1)
+                    sub_idx = next((lowered.index(h) for h in SUBSCRIPTION_HEADERS[cost_type] if h in lowered), -1)
                     if sub_idx < 0:
-                        raise ValueError(f"No SubscriptionId column in {name}: {header[:10]}...")
+                        column = "SubAccountId" if cost_type == FOCUS else "SubscriptionId"
+                        raise ValueError(f"No {column} column in {name}, so it is not a {cost_type} export: "
+                                         f"{header[:10]}...")
                 elif part_header != header:
                     raise ValueError(f"Header of {name} differs from the first part")
                 for n, row in enumerate(rows, 1):
@@ -283,10 +307,11 @@ def split_run(source: Source, parts: Iterable[str], workdir: str, subscriptions:
                     if not row:
                         continue
                     raw_sub = row[sub_idx].strip() if sub_idx < len(row) else ""
-                    if not _GUID_RE.match(raw_sub):
+                    m = _SUBSCRIPTION_RE.match(raw_sub)
+                    if not m or not _GUID_RE.match(m.group(1)):
                         result.rows_without_subscription += 1
                         continue
-                    sub = subscriptions.get(raw_sub.lower())
+                    sub = subscriptions.get(m.group(1).lower())
                     if sub is None:
                         result.rows_not_allowed += 1
                         continue
@@ -303,14 +328,15 @@ def split_run(source: Source, parts: Iterable[str], workdir: str, subscriptions:
     return result
 
 
-def destination_paths(tenant: str, sub: str, month: str, generation: str, count: int) -> tuple[list[str], str, str]:
+def destination_paths(tenant: str, sub: str, month: str, generation: str, count: int,
+                      cost_type: str = ACTUAL) -> tuple[list[str], str, str]:
     """(part names, pointer name, generations prefix) of one subscription-month."""
     if not _GENERATION_RE.match(generation):
         raise ValueError(f"Generation {generation!r} must be letters, digits and hyphens")
     base = f"{tenant}/{sub}/{month}"
-    generations = f"{base}/{GENERATIONS}/{COST_TYPE}/"
-    parts = [f"{generations}{generation}/{COST_TYPE}_part_{i:04d}.csv.gz" for i in range(count)]
-    return parts, f"{base}/{COST_TYPE}/{POINTER}", generations
+    generations = f"{base}/{GENERATIONS}/{cost_type}/"
+    parts = [f"{generations}{generation}/{cost_type}_part_{i:04d}.csv.gz" for i in range(count)]
+    return parts, f"{base}/{cost_type}/{POINTER}", generations
 
 
 def _parse_time(value: str | None) -> datetime | None:
@@ -335,7 +361,7 @@ def publish(dest: Destination, cfg: Config, run: RunInfo, split: SplitResult,
     conflicts: list[str] = []
     for sub, local_parts in sorted(split.files.items()):
         part_names, pointer_name, generations = destination_paths(
-            cfg.tenant, sub, run.month, run.generation, len(local_parts))
+            cfg.tenant, sub, run.month, run.generation, len(local_parts), cfg.cost_type)
         data, etag = dest.read(pointer_name)
         current = _load_pointer(data, pointer_name)
         if current and current.get("generation") == run.generation:
@@ -414,7 +440,7 @@ def _prune(dest: Destination, pointer_name: str, generations: str, published: st
 
 
 def _run_record_name(cfg: Config, month: str) -> str:
-    return f"{cfg.tenant}/{RUNS}/{month}/{COST_TYPE}.json"
+    return f"{cfg.tenant}/{RUNS}/{month}/{cfg.cost_type}.json"
 
 
 def _allowlist_key(cfg: Config) -> str:
@@ -441,10 +467,10 @@ def process_manifest(source: Source, dest: Destination, cfg: Config, trigger: st
                      source_modified: datetime) -> dict:
     """Whole pipeline for one finished export run."""
     run = describe_run(source, trigger, source_modified, cfg.source_prefix)
-    summary = {"trigger": trigger, "month": run.month, "generation": run.generation}
+    summary = {"trigger": trigger, "cost_type": cfg.cost_type, "month": run.month, "generation": run.generation}
     done = _already_done(dest, cfg, run)  # cheap check first: a redelivered event downloads nothing
     if done is None:
-        with dest.lock(f"{cfg.tenant}/{LOCKS}/{COST_TYPE}.lock") as renew:
+        with dest.lock(f"{cfg.tenant}/{LOCKS}/{cfg.cost_type}.lock") as renew:
             done = _already_done(dest, cfg, run)  # a run may have finished while we waited
             if done is None:
                 summary.update(_split_and_publish(source, dest, cfg, run, renew))
@@ -457,12 +483,12 @@ def process_manifest(source: Source, dest: Destination, cfg: Config, trigger: st
 def _split_and_publish(source: Source, dest: Destination, cfg: Config, run: RunInfo,
                        renew: Callable[[], None]) -> dict:
     with tempfile.TemporaryDirectory(prefix="ea-split-") as workdir:
-        split = split_run(source, run.parts, workdir, cfg.subscriptions, tick=renew)
+        split = split_run(source, run.parts, workdir, cfg.subscriptions, tick=renew, cost_type=cfg.cost_type)
         if run.expected_rows is not None and split.rows_read != run.expected_rows:
             raise ValueError(
                 f"Read {split.rows_read} rows but the manifest declares {run.expected_rows}; nothing published")
         if split.rows_without_subscription:
-            log.error("%d row(s) have no SubscriptionId and will not be sent", split.rows_without_subscription)
+            log.error("%d row(s) have no subscription ID and will not be sent", split.rows_without_subscription)
         absent = sorted(s for s in cfg.subscriptions.values() if s not in split.files)
         if absent:
             log.warning("Allowed subscription(s) with no rows in this run (their last snapshot stays): %s", absent)

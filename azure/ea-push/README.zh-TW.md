@@ -21,8 +21,8 @@ Cost Management 匯出 ──► 貴司 Storage Account ──(Event Grid: BlobC
                                                                LumiTure Blob container
 ```
 
-1. Azure 把匯出寫在該匯出的根資料夾（`SOURCE_PREFIX`）底下。**分割（partitioned）**的匯出會先寫資料檔，最後寫 `manifest.json`；**未分割**的匯出只寫一個 CSV。
-2. Function 只處理代表「這個匯出的這一次已完成」的檔案：`SOURCE_PREFIX` 底下單一月份 `YYYYMMDD-YYYYMMDD` 資料夾中的 `manifest.json`，或那一個 CSV。資料檔、同一 container 的其他匯出（amortized、FOCUS）、其他 Storage Account 一律略過。
+1. Azure 把匯出寫在該匯出的根資料夾（`SOURCE_PREFIX`，FOCUS 匯出則是 `FOCUS_SOURCE_PREFIX`）底下。**分割（partitioned）**的匯出會先寫資料檔，最後寫 `manifest.json`；**未分割**的匯出只寫一個 CSV。
+2. Function 只處理代表「這個匯出的這一次已完成」的檔案：該根資料夾底下單一月份 `YYYYMMDD-YYYYMMDD` 資料夾中的 `manifest.json`，或那一個 CSV。資料檔、同一 container 的其他匯出（例如 amortized）、其他 Storage Account 一律略過。
 3. 分割的匯出必須有 manifest 列出資料檔與筆數。manifest 無法讀取、缺少資料檔，或讀到的筆數不等於 `dataRowCount`，就不發布並讓這次執行失敗。
 4. 只傳送 `ALLOWED_SUBSCRIPTION_IDS` 內訂閱的資料列，每個訂閱一組 gzip CSV，保留原始欄位標頭。
 5. 每個訂閱先上傳所有檔案，最後才切換 `_current.json` 指標，LumiTure 不會讀到寫到一半的月份。已發布的檔案不會被改寫。
@@ -62,6 +62,7 @@ Cost Management 匯出 ──► 貴司 Storage Account ──(Event Grid: BlobC
 ## 前置條件
 
 - Cost Management 匯出設定：類型 **Actual cost**、**每日（Daily）**、**本月至今（Month-to-date）**、格式 **CSV**。建議開啟分割（partitioning）。記下它的 Storage Account、container 與根資料夾。
+- 建議再建立第二個匯出：類型**成本與使用量詳細資料（FOCUS）**，範圍、排程、格式、Storage Account 與 container 都相同，但使用自己的資料夾，例如 `cost/daily-focus-cost/`。沒有它，LumiTure 的 FOCUS 相關頁面不會有資料。
 - 若在註冊帳戶層級，需使用有權在該註冊帳戶建立匯出的帳號。
 - 在訂閱中建立 Function App、角色指派與 Event Grid 訂閱的權限。
 - Function 可對外連線 HTTPS 到 `<LUMITURE_STORAGE_ACCOUNT>.blob.core.windows.net`。
@@ -77,6 +78,7 @@ EXPORT_ACCOUNT=<匯出寫入的 Storage Account>
 EXPORT_RG=<其資源群組>
 EXPORT_CONTAINER=<匯出寫入的 container>
 SOURCE_PREFIX=<匯出根資料夾 + 匯出名稱，例如 cost/daily-actual-cost/>
+FOCUS_SOURCE_PREFIX=<FOCUS 匯出的對應路徑，例如 cost/daily-focus-cost/；沒有則留空>
 FN=<全域唯一的 Function App 名稱>
 FN_STORAGE=<Function 主機用的新 Storage Account 名稱>
 
@@ -104,6 +106,7 @@ read -rsp "上傳身分的 client secret: " LT_SECRET; echo
 [ -n "$LT_SECRET" ] || echo "secret 是空的：請重新執行 read 那一行再繼續"
 az functionapp config appsettings set -g $RG -n $FN -o none --settings \
   SOURCE_ACCOUNT=$EXPORT_ACCOUNT SOURCE_CONTAINER=$EXPORT_CONTAINER SOURCE_PREFIX=$SOURCE_PREFIX \
+  FOCUS_SOURCE_PREFIX=$FOCUS_SOURCE_PREFIX \
   CUSTOMER_TENANT_ID=<LumiTure 提供> ALLOWED_SUBSCRIPTION_IDS=<LumiTure 提供，逗號分隔> \
   LUMITURE_STORAGE_ACCOUNT=<LumiTure 提供> LUMITURE_CONTAINER=<LumiTure 提供> \
   LUMITURE_AUTH_TENANT_ID=<LumiTure 提供> LUMITURE_AUTH_CLIENT_ID=<上傳身分的用戶端識別碼> \
@@ -115,7 +118,7 @@ zip -q /tmp/ea-push.zip function_app.py splitter.py azure_io.py host.json requir
 az functionapp deployment source config-zip -g $RG -n $FN --src /tmp/ea-push.zip --build-remote true
 az functionapp function list -g $RG -n $FN --query '[].name' -o tsv   # 應看到 .../on_export_blob
 
-# 5. 匯出根資料夾底下建立檔案時觸發 Function
+# 5. 匯出 container 內建立檔案時觸發 Function（只處理已完成的匯出，其他一律略過）
 az eventgrid system-topic create -g $EXPORT_RG -n $EXPORT_ACCOUNT-topic \
   -l "$(az storage account show -n $EXPORT_ACCOUNT -g $EXPORT_RG --query location -o tsv)" \
   --topic-type Microsoft.Storage.StorageAccounts --source $EXPORT_ID
@@ -123,7 +126,7 @@ az eventgrid system-topic event-subscription create -g $EXPORT_RG --system-topic
   -n lumiture-ea-push-$FN --endpoint-type azurefunction \
   --endpoint "$(az functionapp show -g $RG -n $FN --query id -o tsv)/functions/on_export_blob" \
   --included-event-types Microsoft.Storage.BlobCreated \
-  --subject-begins-with "/blobServices/default/containers/$EXPORT_CONTAINER/blobs/$SOURCE_PREFIX"
+  --subject-begins-with "/blobServices/default/containers/$EXPORT_CONTAINER/blobs/"
 ```
 
 注意事項：
@@ -143,7 +146,8 @@ az eventgrid system-topic event-subscription create -g $EXPORT_RG --system-topic
 | `subscriptions` | 每個訂閱：`published N part(s), M rows`、`already published`，或略過的原因。若依執行紀錄判定不需處理，則是單一文字（`already published` 或 `skipped: a newer run ...`）。 |
 | `rows_read` / `manifest_rows` | 分割的匯出兩者必須相等 |
 | `rows_not_allowed` | 不在 `ALLOWED_SUBSCRIPTION_IDS` 的訂閱資料列，不傳送 |
-| `rows_without_subscription` | 沒有 `SubscriptionId` 的資料列，不傳送，並以 **error** 等級記錄。建議設定告警。 |
+| `cost_type` | 這次執行屬於哪個匯出：`daily-actual-cost` 或 `daily-focus-cost`，兩個匯出各有一筆 |
+| `rows_without_subscription` | 沒有訂閱 ID 的資料列，不傳送，並以 **error** 等級記錄。建議設定告警。 |
 | `subscriptions_absent` | 允許的訂閱中，這次沒有任何資料列的訂閱 |
 
 若完全沒有 `Run summary`，請找 `Not a finished run under ...` 的記錄：代表事件有送達，但 `SOURCE_PREFIX` 與匯出實際寫入的位置不符。
@@ -152,15 +156,15 @@ az eventgrid system-topic event-subscription create -g $EXPORT_RG --system-topic
 
 ## 手動或排程執行
 
-`cli.py` 使用相同程式，可用於第一次測試，或改用排程取代 Event Grid。未指定 `--trigger` 時，會處理 `SOURCE_PREFIX` 底下**每個月份**最新一次已完成的匯出，因此不會漏掉上個月的最終匯出（Azure 會在次月初重新匯出上個月）。已發布過的匯出直接依紀錄回應，不會下載。它從環境變數讀取與 Function 相同的設定，請在 bash 執行：
+`cli.py` 使用相同程式，可用於第一次測試，或改用排程取代 Event Grid。未指定 `--trigger` 時，會處理每個已設定的匯出、**每個月份**最新一次已完成的匯出，因此不會漏掉上個月的最終匯出（Azure 會在次月初重新匯出上個月）。已發布過的匯出直接依紀錄回應，不會下載。它從環境變數讀取與 Function 相同的設定，請在 bash 執行：
 
 ```bash
 pip install -r requirements.txt
-export SOURCE_ACCOUNT=... SOURCE_CONTAINER=... SOURCE_PREFIX=... CUSTOMER_TENANT_ID=... ALLOWED_SUBSCRIPTION_IDS=... \
+export SOURCE_ACCOUNT=... SOURCE_CONTAINER=... SOURCE_PREFIX=... FOCUS_SOURCE_PREFIX=... CUSTOMER_TENANT_ID=... ALLOWED_SUBSCRIPTION_IDS=... \
        LUMITURE_STORAGE_ACCOUNT=... LUMITURE_CONTAINER=... LUMITURE_AUTH_TENANT_ID=... LUMITURE_AUTH_CLIENT_ID=...
 read -rsp "Client secret: " LUMITURE_AUTH_CLIENT_SECRET; echo; export LUMITURE_AUTH_CLIENT_SECRET
 az login   # 以 az 登入身分讀取來源匯出；寫入 LumiTure 只使用上面的身分
-python cli.py                      # SOURCE_PREFIX 底下每個月份最新一次已完成的匯出
+python cli.py                      # 每個匯出、每個月份最新一次已完成的匯出
 python cli.py --trigger <manifest.json 或未分割 CSV 的路徑>
 ```
 
@@ -168,7 +172,7 @@ python cli.py --trigger <manifest.json 或未分割 CSV 的路徑>
 
 ## 傳送哪些資料
 
-只傳送 `ALLOWED_SUBSCRIPTION_IDS` 內訂閱的資料列，依訂閱拆分，欄位與原匯出相同。沒有 `SubscriptionId` 的資料列不會傳送。
+只傳送 `ALLOWED_SUBSCRIPTION_IDS` 內訂閱的資料列，依訂閱拆分，欄位與原匯出相同。沒有訂閱 ID 的資料列不會傳送。
 
 ## 限制
 
@@ -189,6 +193,7 @@ python cli.py --trigger <manifest.json 或未分割 CSV 的路徑>
 
 尚未驗證：
 
+- FOCUS 匯出的端到端流程，目前只有單元測試涵蓋。
 - 真實的多訂閱 EA 註冊帳戶匯出。依訂閱拆分目前只有單元測試涵蓋。
 - 由一個 Entra tenant 的身分寫入另一個 tenant 的 storage（上述兩項測試都在同一個 tenant 內進行）。
 - 非常大的匯出檔。

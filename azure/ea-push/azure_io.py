@@ -16,7 +16,7 @@ from azure.core.exceptions import AzureError, HttpResponseError, ResourceExistsE
 from azure.identity import ClientSecretCredential, DefaultAzureCredential
 from azure.storage.blob import BlobServiceClient, ContainerClient
 
-from splitter import BlobInfo, Config, LockBusy, parse_config
+from splitter import BlobInfo, Config, LockBusy, parse_configs
 
 log = logging.getLogger("ea_export_push")
 
@@ -162,9 +162,10 @@ def build_clients(source_account: str, source_container: str) -> tuple[BlobSourc
     )
 
 
-def load_config() -> Config:
-    return parse_config(
+def load_configs() -> list[Config]:
+    return parse_configs(
         os.getenv("CUSTOMER_TENANT_ID", ""),
         os.getenv("SOURCE_PREFIX", ""),
+        os.getenv("FOCUS_SOURCE_PREFIX", ""),
         os.getenv("ALLOWED_SUBSCRIPTION_IDS", ""),
     )
