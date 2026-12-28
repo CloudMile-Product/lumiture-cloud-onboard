@@ -15,8 +15,8 @@
           "required": true,
           "validations": [
             {
-              "regex": "^[a-zA-Z0-9][a-zA-Z0-9-]{0,56}[a-zA-Z0-9]$",
-              "message": "2-58 letters, numbers and hyphens. / 2 到 58 個英文字母、數字或連字號。"
+              "regex": "^[a-zA-Z0-9][a-zA-Z0-9-]{0,45}[a-zA-Z0-9]$",
+              "message": "2-47 letters, numbers and hyphens. / 2 到 47 個英文字母、數字或連字號。"
             }
           ]
         }
@@ -71,7 +71,7 @@
               "required": true,
               "validations": [
                 {
-                  "regex": "^[^/ ][^ ]*[^/ ]/?$",
+                  "regex": "^[^/ ]([^ ]*[^/ ])?/?$",
                   "message": "For example cost/daily-actual-cost/ / 例如 cost/daily-actual-cost/"
                 }
               ]
@@ -88,7 +88,7 @@
               "required": false,
               "validations": [
                 {
-                  "regex": "^$|^[^/ ][^ ]*[^/ ]/?$",
+                  "regex": "^$|^[^/ ]([^ ]*[^/ ])?/?$",
                   "message": "For example cost/daily-focus-cost/ / 例如 cost/daily-focus-cost/"
                 }
               ]
@@ -97,8 +97,8 @@
           {
             "name": "topic",
             "type": "Microsoft.Common.TextBox",
-            "label": "Existing Event Grid system topic (optional) / 既有的 Event Grid 系統主題（選填）",
-            "toolTip": "An account can have only one. Fill in its name if the storage account already has one that this template did not create. / 每個帳戶只能有一個；若已存在且不是由此範本建立，請填名稱。",
+            "label": "Existing Event Grid system topic: name (optional) / 既有 Event Grid 系統主題的名稱（選填）",
+            "toolTip": "A storage account can have only one. Leave empty when it has none, or only <account>-topic created by this template. / 每個儲存體帳戶只能有一個。若沒有，或只有此範本建立的 <帳戶>-topic，請留空。",
             "defaultValue": "",
             "placeholder": "",
             "constraints": {
@@ -325,7 +325,7 @@
             "type": "Microsoft.Common.InfoBox",
             "options": {
               "icon": "Info",
-              "text": "Create the Function App in the VNet's region (first page). / 第一頁的區域必須與 VNet 相同。"
+              "text": "Only VNets in the subscription and region chosen on the first page are listed. / 只列出與第一頁相同訂閱和區域的 VNet。"
             },
             "visible": "[not(equals(steps('network').mode, 'none'))]"
           },
@@ -333,12 +333,12 @@
             "name": "vnet",
             "type": "Microsoft.Solutions.ResourceSelector",
             "label": "Virtual network / 虛擬網路",
-            "toolTip": "",
+            "toolTip": "Same subscription and region as the Function. / 需與 Function 在同一個訂閱與區域。",
             "resourceType": "Microsoft.Network/virtualNetworks",
             "options": {
               "filter": {
-                "subscription": "all",
-                "location": "all"
+                "subscription": "onBasics",
+                "location": "onBasics"
               }
             },
             "visible": "[not(equals(steps('network').mode, 'none'))]",
@@ -377,26 +377,39 @@
                 {
                   "regex": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$",
                   "message": "Subnet name. / 子網路名稱。"
+                },
+                {
+                  "isValid": "[or(empty(steps('network').peSubnet), not(equals(steps('network').peSubnet, steps('network').funcSubnet)))]",
+                  "message": "Must differ from the Function's subnet. / 需與 Function 的子網路不同。"
                 }
               ]
             },
             "visible": "[equals(steps('network').mode, 'private')]"
           },
           {
+            "name": "dnsWarn",
+            "type": "Microsoft.Common.InfoBox",
+            "visible": "[equals(steps('network').mode, 'private')]",
+            "options": {
+              "icon": "Warning",
+              "text": "Ask your network team. A second private endpoint for the same account replaces its shared DNS record. Create a new zone only when the VNet uses Azure-provided DNS and has no such zone. / 請先與網路團隊確認。同一帳戶若再建立一個私人端點，會取代共用的 DNS 記錄。只有當 VNet 使用 Azure 提供的 DNS 且尚無此區域時，才建立新區域。"
+            }
+          },
+          {
             "name": "exportPe",
             "type": "Microsoft.Common.OptionsGroup",
             "label": "Private endpoint for the export storage account / 匯出儲存體帳戶的私人端點",
             "toolTip": "",
-            "defaultValue": "Create / 建立",
+            "defaultValue": "It has one, or is reachable from the VNet / 已有，或 VNet 已可連線",
             "constraints": {
               "allowedValues": [
                 {
-                  "label": "Create / 建立",
-                  "value": "yes"
+                  "label": "It has one, or is reachable from the VNet / 已有，或 VNet 已可連線",
+                  "value": "no"
                 },
                 {
-                  "label": "Already reachable from the VNet / VNet 已可連線",
-                  "value": "no"
+                  "label": "It has none: create one / 沒有，建立一個",
+                  "value": "yes"
                 }
               ],
               "required": true
@@ -408,16 +421,16 @@
             "type": "Microsoft.Common.OptionsGroup",
             "label": "Private DNS zone (privatelink.blob.core.windows.net) / 私人 DNS 區域",
             "toolTip": "",
-            "defaultValue": "Create and link to the VNet / 建立並連結到 VNet",
+            "defaultValue": "Use an existing zone / 使用既有區域",
             "constraints": {
               "allowedValues": [
                 {
-                  "label": "Create and link to the VNet / 建立並連結到 VNet",
-                  "value": "create"
-                },
-                {
                   "label": "Use an existing zone / 使用既有區域",
                   "value": "existing"
+                },
+                {
+                  "label": "Create a zone and link it to the VNet / 建立區域並連結到 VNet",
+                  "value": "create"
                 }
               ],
               "required": true
@@ -428,7 +441,7 @@
             "name": "zoneId",
             "type": "Microsoft.Common.TextBox",
             "label": "Resource ID of the existing zone / 既有區域的資源 ID",
-            "toolTip": "It must already be linked to the VNet. / 需已連結到 VNet。",
+            "toolTip": "The zone your VNet's DNS resolves from. It may be in another subscription, linked to a hub VNet. / 貴司 VNet 的 DNS 實際使用的區域，可能在其他訂閱並連結到 hub VNet。",
             "defaultValue": "",
             "placeholder": "",
             "constraints": {
@@ -453,7 +466,6 @@
       "exportContainerName": "[steps('export').container]",
       "sourcePrefix": "[steps('export').actual]",
       "focusSourcePrefix": "[steps('export').focus]",
-      "existingSystemTopicName": "[steps('export').topic]",
       "customerTenantId": "[steps('upload').tenant]",
       "allowedSubscriptionIds": "[steps('upload').subs]",
       "lumitureStorageAccount": "[steps('upload').ltAccount]",
@@ -467,7 +479,8 @@
       "functionSubnetId": "[if(equals(steps('network').mode, 'none'), '', concat(steps('network').vnet.id, '/subnets/', steps('network').funcSubnet))]",
       "privateEndpointSubnetId": "[if(equals(steps('network').mode, 'private'), concat(steps('network').vnet.id, '/subnets/', steps('network').peSubnet), '')]",
       "createExportPrivateEndpoint": "[not(equals(steps('network').exportPe, 'no'))]",
-      "blobPrivateDnsZoneId": "[if(and(equals(steps('network').mode, 'private'), equals(steps('network').dns, 'existing')), steps('network').zoneId, '')]"
+      "blobPrivateDnsZoneId": "[if(and(equals(steps('network').mode, 'private'), equals(steps('network').dns, 'existing')), steps('network').zoneId, '')]",
+      "existingSystemTopicName": "[steps('export').topic]"
     }
   }
 }

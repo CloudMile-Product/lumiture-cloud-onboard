@@ -64,12 +64,12 @@ Use push or LumiTure's standard copy for a subscription, never both: the two wou
 - A Cost Management export with: type **Actual cost**, **Daily**, **Month-to-date**, format **CSV**. Partitioning on is recommended. Note its storage account, container and root folder.
 - Recommended: a second export, type **Cost and usage details (FOCUS)**, with the same scope, schedule, format, storage account and container, but its own folder, e.g. `cost/daily-focus-cost/`. LumiTure's FOCUS views stay empty without it.
 - At enrollment scope, an account that is allowed to create exports on that enrollment.
-- Rights to create a Function App, a role assignment and an Event Grid subscription in your subscription.
-- Outbound HTTPS from the Function to `<LUMITURE_STORAGE_ACCOUNT>.blob.core.windows.net`.
+- Rights to deploy: see [Deploy](#deploy).
+- Outbound HTTPS from the Function to `<LUMITURE_STORAGE_ACCOUNT>.blob.core.windows.net` and `login.microsoftonline.com`.
 
 ## Deploy
 
-[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FCloudMile-Product%2Flumiture-cloud-onboard%2Fmain%2Fazure%2Fea-push%2Fdeploy%2Fazuredeploy.json/createUIDefinitionUri/https%3A%2F%2Fraw.githubusercontent.com%2FCloudMile-Product%2Flumiture-cloud-onboard%2Fmain%2Fazure%2Fea-push%2Fdeploy%2FcreateUiDefinition.json)
+[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FCloudMile-Product%2Flumiture-cloud-onboard%2Fea-push-v1.1.0%2Fazure%2Fea-push%2Fdeploy%2Fazuredeploy.json/createUIDefinitionUri/https%3A%2F%2Fraw.githubusercontent.com%2FCloudMile-Product%2Flumiture-cloud-onboard%2Fea-push-v1.1.0%2Fazure%2Fea-push%2Fdeploy%2FcreateUiDefinition.json)
 
 The button opens a form in the Azure portal. One deployment creates everything: the Function App with its code, its identity and roles, its settings, its own storage account, logging and the Event Grid subscription. You need no command line and no Python.
 
@@ -77,19 +77,51 @@ The button opens a form in the Azure portal. One deployment creates everything: 
 
 - The export exists and has finished at least once.
 - Your upload app exists, LumiTure has granted it access, and its client secret is in an Azure Key Vault that uses **Azure RBAC** (recommended). You can also type the secret into the form.
-- You are **Owner**, or Contributor plus User Access Administrator, on the resource groups of the Function, the export storage account and the Key Vault. The template assigns roles in all three.
-- The export storage account and the Key Vault are in the same subscription as the Function.
+- If the export storage account already has an Event Grid system topic (check **Events** on the account), you have its name. An account can have only one, and the deployment fails if you leave it out.
+- You are **Owner**, or Contributor plus Role Based Access Control Administrator, on the resource groups of the Function, the export storage account and the Key Vault. The template assigns roles in all three.
+- The export storage account, the Key Vault and the VNet (if you use one) are in the same subscription as the Function.
+- With a VNet, you also need `join` rights on both subnets, on the VNet when the template creates the DNS zone, and on the zone when you use an existing one. Network Contributor on the VNet and Private DNS Zone Contributor on the zone cover this.
+- The subscription has these resource providers registered: `Microsoft.App`, `Microsoft.Web`, `Microsoft.Storage`, `Microsoft.EventGrid`, `Microsoft.ManagedIdentity`, `Microsoft.Insights`, `Microsoft.OperationalInsights`, and `Microsoft.Network` with a VNet. Registering them needs rights on the subscription, not only on a resource group.
+- If your Azure Policy requires tags, deploy from the command line and pass `tags`: the form has no field for them.
+
+The button uses the released version `ea-push-v1.1.0`, not the latest code. To review the package first, download it from that release and compare it with the SHA-256 listed there. You can also host your own copy and pass its URL as `packageUri` on the command line. That URL must not contain a token (such as a SAS), because the deployment history shows it.
+
+**Check the setup**
+
+[`deploy/check.sh`](deploy/check.sh) finds the usual problems. It is read-only and prints no secrets, so you can send its output to LumiTure.
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/CloudMile-Product/lumiture-cloud-onboard/ea-push-v1.1.0/azure/ea-push/deploy/check.sh
+# Before you deploy, in Azure Cloud Shell. Without a VNet, leave out -f, -p and -z.
+bash check.sh before -g <resource group> -n <Function name> -s <export storage account> -c <container> -v <Key Vault> \
+  -f <Function subnet ID> -p <private endpoint subnet ID> -z <DNS zone ID>
+# Connections, on a machine in the VNet (bash and curl). Leave out -P when the storage account is public.
+bash check.sh network -s <export storage account> -t <LUMITURE_STORAGE_ACCOUNT> -v <Key Vault> -P
+# After you deploy, or when no data arrives, in Azure Cloud Shell
+bash check.sh after -g <resource group> -n <Function name>
+```
+
+Each line is `OK`, `WARN` (check it with your team) or `FAIL` (fix it first). `before` reads your settings and permissions, but cannot see a firewall appliance: use `network` for that. `network` tests from the machine you run it on, and the Function's subnet can have different rules.
 
 **Update, rebuild, remove**
 
 | To | Do this |
 |---|---|
-| Change a setting, or add a subscription | Open the form again with the **same Function App name** and region, fill in every field, and deploy |
-| Update the code | The same. The template on `main` installs its current package |
-| Rebuild | Delete the Function App, then deploy again with the same name. Its identity and roles are kept. Files that arrive during the rebuild are sent by Event Grid's retry, which can take several minutes |
-| Remove | Delete the Function App and the other resources whose name starts with its name or with `eapush`, and the event subscription `lumiture-ea-push-<name>` on the export storage account's system topic |
+| Change a setting, or add a subscription | Open the form again with the **same Function App name**, resource group and region, fill in every field, and deploy |
+| Update the code | The same, with the button from the newer version of this page |
+| Rebuild | Delete the Function App, then deploy again with the same name, **resource group** and region. Its identity and roles are kept. Then run the export again, or wait for the next daily run: Event Grid may drop events for a deleted Function |
+| Remove | Note the storage account in the setting `AzureWebJobsStorage__accountName`: it belongs to this Function only. Delete the Function App, that storage account, `<name>-plan`, `<name>-logs`, the Application Insights `<name>`, any private endpoints `<name>-host-blob` and `<name>-export-blob`, and the event subscription `lumiture-ea-push-<name>` on the export storage account's system topic. Remove the role assignments of the identity `<name>-id` on the export container and the Key Vault secret, then delete the identity. If the template created them and nothing else uses them, also delete the system topic `<account>-topic` and the private DNS zone (its VNet link first) |
+| Stop using a VNet | Rebuild; do not only change the option, because the Function stays connected to the VNet. First make sure the export storage account allows public access: the Function will need it. Delete the Function App, deploy again without the option, then delete the private endpoints `<name>-host-blob` and `<name>-export-blob`. A deployment never deletes resources |
 
-A deployment replaces all of the Function's settings: a setting you added by hand is lost.
+A deployment replaces all of the Function's settings: a setting you added by hand is lost. Files that arrive during a deployment or right after it can be refused at first. Event Grid sends them again, usually within 10 minutes, and an older file never replaces a newer one. If the `onedeploy` step takes more than a few minutes, the installation is blocked: open the destinations under [Storage without public access](#storage-without-public-access), cancel the deployment, wait a few minutes and deploy again. If a first deployment stops at the last step (`-events`), deploy again: Azure had not registered the new Function yet.
+
+### Network options
+
+| Option | Use it when |
+|---|---|
+| Public endpoints | Your policies allow storage accounts with public network access |
+| VNet for outbound traffic | Traffic must leave through your VNet, but storage accounts stay public |
+| VNet + private endpoints | Storage accounts must not allow public network access |
 
 ### Storage without public access
 
@@ -97,10 +129,16 @@ If your policy turns off public network access on storage accounts, choose **VNe
 
 - A subnet for the Function: `/27` or larger, delegated to `Microsoft.App/environments`, not used by anything else, in the Function's region. The `Microsoft.App` resource provider must be registered.
 - Another subnet for the private endpoints.
-- The private DNS zone `privatelink.blob.core.windows.net`. The form can create it and link it to the VNet. If your VNet already uses such a zone, choose the existing one and give its resource ID.
-- Outbound HTTPS (443) from the Function's subnet to `<LUMITURE_STORAGE_ACCOUNT>.blob.core.windows.net` and `login.microsoftonline.com`.
+- The private DNS zone `privatelink.blob.core.windows.net`. The form can create it and link it to the VNet. If your VNet already uses such a zone, choose the existing one and give its resource ID. With custom DNS servers or a hub VNet, that is the zone your DNS servers resolve from, often in another subscription. Create a new zone only when the VNet uses Azure-provided DNS and has no such zone.
+- Whether the export storage account already has a blob private endpoint. If it does, do **not** let the form create another one: it would replace the shared DNS record, and other systems could lose access to the account.
+- Outbound HTTPS (443) from the Function's subnet to `<LUMITURE_STORAGE_ACCOUNT>.blob.core.windows.net` and `login.microsoftonline.com`, to your Key Vault (`<vault>.vault.azure.net`), and to Azure Monitor (service tag `AzureMonitor`) for logs.
+- **While you deploy or update**, more outbound HTTPS: the service tag `AzureCloud`, and `github.com` and `release-assets.githubusercontent.com` for the code package. The installation runs inside your VNet. If these are blocked it does not fail, it hangs. You can close them afterwards. To avoid GitHub, host the package yourself and pass `packageUri`.
 
-The Function App itself keeps its public endpoint, because Event Grid calls it there. Those calls are authenticated with the Function's key. A Key Vault without public access must be reachable from the VNet too.
+**VNet for outbound traffic** needs the first item and the last two. The Function's subnet must then also reach the export storage account and the Function's own storage account (service tag `Storage`).
+
+The Function App itself keeps its public endpoint, because Event Grid calls it there. Those calls are authenticated with the Function's key. If you add access restrictions, allow the service tag `AzureEventGrid`: Event Grid does not retry a 403.
+
+With any network option, a Key Vault with its firewall on must be reachable from the Function. A Key Vault without public access needs its own private endpoint, and the zone `privatelink.vaultcore.azure.net` linked to the VNet. The template does not create those.
 
 An export can write to a storage account without public access only if the export has a system-assigned identity with Storage Blob Data Contributor on it and the account allows trusted Microsoft services.
 
@@ -114,13 +152,15 @@ az deployment group create -g <resource group> --template-file deploy/azuredeplo
   uploadClientId=<client ID> keyVaultName=<vault> keyVaultSecretName=<secret>
 ```
 
+Add `exportStorageResourceGroup` or `keyVaultResourceGroup` when the storage account or the vault is in another resource group. `existingSystemTopicName` takes the name of an existing system topic.
+
 All parameters are described in [`deploy/main.bicep`](deploy/main.bicep).
 
 ## Deploy step by step
 
-The same setup with individual commands, without private networking. Use it if you cannot use the template.
+A similar setup with individual commands, without private networking. Use it only if you cannot use the template. Update a Function created this way with these commands, not with the template: its identity, plan and storage are different.
 
-Run in Azure Cloud Shell (Bash), or in **bash** with `az` installed (`read -rsp` in step 3 does not work in zsh). Replace the values in the first block.
+Run in Azure Cloud Shell (Bash), or in **bash** with `az` installed (`read -rsp` in step 3 does not work in zsh). Replace the values in the first block and every `<...>` in step 3.
 
 ```bash
 RG=<resource group for the Function>
@@ -196,7 +236,7 @@ Notes:
 
 ## Verify
 
-After the next export run (or trigger one with **Run now** on the export), check the Function's log in Application Insights for `Run summary`:
+After the next export run (or trigger one with **Run now** on the export), first check that the Function App's **Environment variables** page shows the Key Vault reference of `LUMITURE_AUTH_CLIENT_SECRET` as resolved. If it is not, the deployment still succeeds, but uploads fail as if the secret were wrong. Then check the Function's log in Application Insights for `Run summary`:
 
 | Field | Meaning |
 |---|---|
@@ -207,7 +247,7 @@ After the next export run (or trigger one with **Run now** on the export), check
 | `rows_without_subscription` | Rows with no subscription ID; not sent, and logged at **error** level. Set an alert on it. |
 | `subscriptions_absent` | Allowed subscriptions with no rows in this run |
 
-If there is no `Run summary` at all, look for `Not a finished run under ...` lines: they mean events arrive but `SOURCE_PREFIX` or `FOCUS_SOURCE_PREFIX` does not match where the export writes. If only FOCUS summaries are missing and there are no such lines either, check the Event Grid filter (see the note on adding FOCUS under [Deploy](#deploy)).
+If there is no `Run summary` at all, run `check.sh after` (see [Deploy](#deploy)), then look for `Not a finished run under ...` lines: they mean events arrive but `SOURCE_PREFIX` or `FOCUS_SOURCE_PREFIX` does not match where the export writes. If only FOCUS summaries are missing and there are no such lines either, check the Event Grid filter (see the note on adding FOCUS under [Deploy](#deploy)).
 
 Then tell LumiTure the run time so they can confirm the data on their side.
 
@@ -252,11 +292,11 @@ Validated on 2026-12-17 against a real single-subscription export:
 - A multitenant app with its own secret, added to the storage side with `az ad sp create --id <app ID>` and given the same role and condition: the same allowed and denied results, and `cli.py` published with it. The app and the storage were in one tenant.
 - FOCUS (2026-12-28, single-subscription export): Event Grid → Function → publish within about 5 seconds of the manifest landing; 396 of 396 rows, content identical to the source; the Actual cost snapshot was untouched. LumiTure's load of the FOCUS file was not part of this test.
 
-Template, tested on a live subscription: create, update and rebuild, each followed by exports published with rows identical to the source.
+Template, tested on a live subscription: create, update and rebuild, each followed by exports published with rows identical to the source. The private network option, with public access disabled on the export storage account and the Function's own: two real exports published, 396 of 396 rows each.
 
 Not yet validated:
 
-- The private network option end to end. It deploys, but no export has been pushed through it yet.
+- A Key Vault without public access.
 - A real multi-subscription EA enrollment export. Splitting by subscription is covered by unit tests only.
 - An identity from one Entra tenant writing to storage in another (both tests above ran within one tenant).
 - Very large exports.
