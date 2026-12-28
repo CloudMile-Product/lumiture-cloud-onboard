@@ -199,10 +199,10 @@ Validated on 2026-12-17 against a real single-subscription export:
 - The data part of a run was logged as `Not a finished run`; replaying a published run (and the scheduled CLI) answered `already published` from the run record without downloading the export.
 - The per-customer identity: a service principal with Storage Blob Data Contributor on the container and the access condition limited to `<tenant ID>/`. It published, replayed and pruned through `cli.py`. Azure denied it (403) reading, overwriting, deleting, leasing or listing another folder, listing the whole container, writing at the container root, and writing to `<tenant ID>-other/`.
 - A multitenant app with its own secret, added to the storage side with `az ad sp create --id <app ID>` and given the same role and condition: the same allowed and denied results, and `cli.py` published with it. The app and the storage were in one tenant.
+- FOCUS (2026-12-28, single-subscription export): Event Grid → Function → publish within about 5 seconds of the manifest landing; 396 of 396 rows, content identical to the source; the Actual cost snapshot was untouched. LumiTure's load of the FOCUS file was not part of this test.
 
 Not yet validated:
 
-- The FOCUS export end to end. It is covered by unit tests only.
 - A real multi-subscription EA enrollment export. Splitting by subscription is covered by unit tests only.
 - An identity from one Entra tenant writing to storage in another (both tests above ran within one tenant).
 - Very large exports.

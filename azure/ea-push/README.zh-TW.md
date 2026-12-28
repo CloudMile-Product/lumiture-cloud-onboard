@@ -199,10 +199,10 @@ python cli.py --trigger <manifest.json 或未分割 CSV 的路徑>
 - 匯出的資料檔被記錄為 `Not a finished run`；重送已發布的匯出（以及排程模式的 CLI）直接依執行紀錄回應 `already published`，沒有下載匯出檔。
 - 客戶專屬身分：service principal 具該 container 的 Storage Blob Data Contributor，存取條件限制在 `<tenant ID>/`。透過 `cli.py` 完成發布、重送與清理；讀取、覆寫、刪除、lease 或列出其他資料夾、列出整個 container、寫入 container 根目錄、寫入 `<tenant ID>-other/`，都被 Azure 拒絕（403）。
 - 多租用戶應用程式搭配自己的 secret，以 `az ad sp create --id <app ID>` 加入 storage 端並授予相同角色與條件：允許與拒絕的結果相同，`cli.py` 也以它完成發布。應用程式與 storage 位於同一個 tenant。
+- FOCUS（2026-12-28，單一訂閱的匯出）：Event Grid → Function → 發布，manifest 寫入後約 5 秒內完成；396 筆全數發布，內容與來源相同；Actual cost 的快照未受影響。這次測試不包含 LumiTure 端載入 FOCUS 檔案。
 
 尚未驗證：
 
-- FOCUS 匯出的端到端流程，目前只有單元測試涵蓋。
 - 真實的多訂閱 EA 註冊帳戶匯出。依訂閱拆分目前只有單元測試涵蓋。
 - 由一個 Entra tenant 的身分寫入另一個 tenant 的 storage（上述兩項測試都在同一個 tenant 內進行）。
 - 非常大的匯出檔。
