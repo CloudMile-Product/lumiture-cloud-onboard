@@ -718,6 +718,40 @@ def test_cli_trigger_picks_the_matching_export(monkeypatch, trigger, cost_type):
     assert {n.split("/")[3] for n in dest.blobs if n.endswith("_current.json")} == {cost_type}
 
 
+def test_run_without_any_allowed_subscription_is_downloaded_only_once():
+    dest = MemDest()
+    process_manifest(_focus_source([SUB_C]), dest, FOCUS_CFG, FOCUS_MANIFEST, T0)
+    src = CountingSource(_focus_source([SUB_C]).blobs)
+    assert process_manifest(src, dest, FOCUS_CFG, FOCUS_MANIFEST, T0)["subscriptions"] == "already published"
+    assert src.opened == [FOCUS_MANIFEST]
+
+
+def test_scheduled_cli_continues_to_later_months_of_the_same_export():
+    import cli
+    bad = f"{PREFIX}20261101-20261130/r/manifest.json"
+    dest = MemDest()
+    with pytest.raises(SystemExit, match=bad):
+        cli.run_scheduled(_with_times(MemSource({bad: b"{}"}), _source()), dest, [BOTH[0]])
+    assert f"{TENANT}/{SUB_A}/202612/daily-actual-cost/_current.json" in dest.blobs
+
+
+def test_function_publishes_a_focus_event_as_focus(monkeypatch):
+    import function_app
+    dest = MemDest()
+    monkeypatch.setenv("SOURCE_ACCOUNT", "custexport01")
+    monkeypatch.setenv("SOURCE_CONTAINER", "export-src")
+    monkeypatch.setattr(function_app, "load_configs", lambda: BOTH)
+    monkeypatch.setattr(function_app, "build_clients", lambda *a: (_with_times(_focus_source([SUB_A])), dest))
+    handler = function_app.on_export_blob
+    getattr(handler, "_function", handler).get_user_function()(_event(FOCUS_MANIFEST))
+    assert f"{TENANT}/{SUB_A}/202612/daily-focus-cost/_current.json" in dest.blobs
+
+
+def test_focus_prefix_error_names_the_focus_setting():
+    with pytest.raises(ValueError, match="^FOCUS_SOURCE_PREFIX"):
+        parse_configs(TENANT, PREFIX, "/", SUB_A)
+
+
 # --- destination credential ----------------------------------------------------
 
 def test_missing_secret_fails_instead_of_sending_another_identity(monkeypatch):
