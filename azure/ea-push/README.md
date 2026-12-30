@@ -69,7 +69,7 @@ Use push or LumiTure's standard copy for a subscription, never both: the two wou
 
 ## Deploy
 
-[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FCloudMile-Product%2Flumiture-cloud-onboard%2Fea-push-v1.1.0%2Fazure%2Fea-push%2Fdeploy%2Fazuredeploy.json/createUIDefinitionUri/https%3A%2F%2Fraw.githubusercontent.com%2FCloudMile-Product%2Flumiture-cloud-onboard%2Fea-push-v1.1.0%2Fazure%2Fea-push%2Fdeploy%2FcreateUiDefinition.json)
+[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FCloudMile-Product%2Flumiture-cloud-onboard%2Fv1.0.0%2Fazure%2Fea-push%2Fdeploy%2Fazuredeploy.json/createUIDefinitionUri/https%3A%2F%2Fraw.githubusercontent.com%2FCloudMile-Product%2Flumiture-cloud-onboard%2Fv1.0.0%2Fazure%2Fea-push%2Fdeploy%2FcreateUiDefinition.json)
 
 The button opens a form in the Azure portal. One deployment creates everything: the Function App with its code, its identity and roles, its settings, its own storage account, logging and the Event Grid subscription. You need no command line and no Python.
 
@@ -84,14 +84,14 @@ The button opens a form in the Azure portal. One deployment creates everything: 
 - The subscription has these resource providers registered: `Microsoft.Web`, `Microsoft.Storage`, `Microsoft.EventGrid`, `Microsoft.ManagedIdentity`, `Microsoft.Insights`, `Microsoft.OperationalInsights`, and with a VNet also `Microsoft.App` and `Microsoft.Network`. Registering them needs rights on the subscription, not only on a resource group.
 - If your Azure Policy requires tags, deploy from the command line and pass `tags`: the form has no field for them.
 
-The button uses the released version `ea-push-v1.1.0`, not the latest code. To review the package first, download it from that release and compare it with the SHA-256 listed there. [`deploy/requirements.lock`](deploy/requirements.lock) lists every third-party package in it, with exact versions and hashes. The deployment itself does not check the SHA-256: if you need that guarantee, host the copy you checked and pass its URL as `packageUri` on the command line. That URL must not contain a token (such as a SAS), because the deployment history shows it.
+The button uses the released version `v1.0.0`, not the latest code. To review the package first, download it from that release and compare it with the SHA-256 listed there. [`deploy/requirements.lock`](deploy/requirements.lock) lists every third-party package in it, with exact versions and hashes. The deployment itself does not check the SHA-256: if you need that guarantee, host the copy you checked and pass its URL as `packageUri` on the command line. That URL must not contain a token (such as a SAS), because the deployment history shows it.
 
 **Check the setup**
 
 [`deploy/check.sh`](deploy/check.sh) finds the usual problems. It is read-only and prints no secrets, so you can send its output to LumiTure.
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/CloudMile-Product/lumiture-cloud-onboard/ea-push-v1.1.0/azure/ea-push/deploy/check.sh
+curl -fsSLO https://raw.githubusercontent.com/CloudMile-Product/lumiture-cloud-onboard/v1.0.0/azure/ea-push/deploy/check.sh
 # Before you deploy, in Azure Cloud Shell. Without a VNet, leave out -f, -p and -z.
 bash check.sh before -g <resource group> -n <Function name> -s <export storage account> -c <container> -v <Key Vault> \
   -f <Function subnet ID> -p <private endpoint subnet ID> -z <DNS zone ID>
@@ -175,7 +175,7 @@ FOCUS_SOURCE_PREFIX=<the same for the FOCUS export, e.g. cost/daily-focus-cost/;
 FN=<globally unique Function App name>
 FN_STORAGE=<new storage account name for the Function host>
 
-git clone --branch ea-push-v1.1.0 --depth 1 https://github.com/CloudMile-Product/lumiture-cloud-onboard.git
+git clone --branch v1.0.0 --depth 1 https://github.com/CloudMile-Product/lumiture-cloud-onboard.git
 cd lumiture-cloud-onboard/azure/ea-push
 
 # 0. Resource providers (once per subscription; no-op if already registered)

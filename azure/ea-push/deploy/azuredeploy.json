@@ -6,7 +6,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.44.1.10279",
-      "templateHash": "11410954195781442065"
+      "templateHash": "889478429387692344"
     }
   },
   "functions": [
@@ -46,7 +46,7 @@
     },
     "packageUri": {
       "type": "string",
-      "defaultValue": "https://github.com/CloudMile-Product/lumiture-cloud-onboard/releases/download/ea-push-v1.1.0/released-package.zip",
+      "defaultValue": "https://github.com/CloudMile-Product/lumiture-cloud-onboard/releases/download/v1.0.0/released-package.zip",
       "metadata": {
         "description": "URL of the ready-to-run package (released-package.zip), without a token: deployment history keeps it readable. Change the version in the URL to update the code."
       }

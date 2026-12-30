@@ -15,7 +15,7 @@ param functionAppName string
 param location string = resourceGroup().location
 
 @description('URL of the ready-to-run package (released-package.zip), without a token: deployment history keeps it readable. Change the version in the URL to update the code.')
-param packageUri string = 'https://github.com/CloudMile-Product/lumiture-cloud-onboard/releases/download/ea-push-v1.1.0/released-package.zip'
+param packageUri string = 'https://github.com/CloudMile-Product/lumiture-cloud-onboard/releases/download/v1.0.0/released-package.zip'
 
 @description('Extra tags for every resource, for example when your Azure Policy requires them.')
 param tags object = {}
