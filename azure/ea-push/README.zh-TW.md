@@ -84,7 +84,7 @@ Cost Management 匯出 ──► 貴司 Storage Account ──(Event Grid: BlobC
 - 訂閱已註冊下列資源提供者：`Microsoft.Web`、`Microsoft.Storage`、`Microsoft.EventGrid`、`Microsoft.ManagedIdentity`、`Microsoft.Insights`、`Microsoft.OperationalInsights`，使用 VNet 時另需 `Microsoft.App` 與 `Microsoft.Network`。註冊需要訂閱層級的權限，只有資源群組的權限不夠。
 - 若貴司的 Azure Policy 要求標籤，請以命令列部署並傳入 `tags`：表單沒有這個欄位。
 
-按鈕使用已發布的版本 `ea-push-v1.1.0`，不是最新的程式碼。若要先檢查程式套件，請從該 release 下載，並比對其中列出的 SHA-256；也可以自行存放一份，以命令列部署時用 `packageUri` 指定網址。該網址不可包含權杖（例如 SAS），因為部署歷程會顯示它。
+按鈕使用已發布的版本 `ea-push-v1.1.0`，不是最新的程式碼。若要先檢查程式套件，請從該 release 下載，並比對其中列出的 SHA-256。[`deploy/requirements.lock`](deploy/requirements.lock) 列出套件內所有第三方套件的確切版本與雜湊值。部署過程本身不會比對 SHA-256；若需要這項保證，請自行存放已比對過的套件，以命令列部署時用 `packageUri` 指定網址。該網址不可包含權杖（例如 SAS），因為部署歷程會顯示它。
 
 **檢查設定**
 
@@ -153,6 +153,8 @@ az deployment group create -g <資源群組> --template-file deploy/azuredeploy.
 ```
 
 Storage Account 或 Key Vault 在其他資源群組時，請加上 `exportStorageResourceGroup` 或 `keyVaultResourceGroup`。`existingSystemTopicName` 用於傳入既有系統主題的名稱。
+
+若 [Storage 關閉公開存取](#storage-關閉公開存取)，請再加上 `functionSubnetId` 與 `privateEndpointSubnetId`；DNS 區域已存在時，另加 `blobPrivateDnsZoneId`。與表單相同，預設不會替匯出 Storage Account 建立 private endpoint。只有當該帳戶沒有 private endpoint，且 VNet 無法連線到它時，才加上 `createExportPrivateEndpoint=true`。
 
 所有參數的說明在 [`deploy/main.bicep`](deploy/main.bicep)。
 

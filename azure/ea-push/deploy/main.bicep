@@ -80,8 +80,8 @@ param functionSubnetId string = ''
 @description('Subnet for private endpoints, not the Function\'s subnet. Set it when storage accounts must not allow public access. Needs functionSubnetId.')
 param privateEndpointSubnetId string = ''
 
-@description('Create a private endpoint for the export storage account. Turn off when the VNet can already reach it.')
-param createExportPrivateEndpoint bool = true
+@description('Create a private endpoint for the export storage account. Set it to true only when the account has none and the VNet cannot reach it: a second one replaces the shared DNS record.')
+param createExportPrivateEndpoint bool = false
 
 @description('Existing privatelink.blob.core.windows.net zone, already linked to the VNet. Empty: create the zone and link it.')
 param blobPrivateDnsZoneId string = ''
