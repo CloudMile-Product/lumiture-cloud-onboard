@@ -69,7 +69,7 @@ Cost Management 匯出 ──► 貴司 Storage Account ──(Event Grid: BlobC
 
 ## 部署
 
-[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FCloudMile-Product%2Flumiture-cloud-onboard%2Fea-push-v1.1.0%2Fazure%2Fea-push%2Fdeploy%2Fazuredeploy.json/createUIDefinitionUri/https%3A%2F%2Fraw.githubusercontent.com%2FCloudMile-Product%2Flumiture-cloud-onboard%2Fea-push-v1.1.0%2Fazure%2Fea-push%2Fdeploy%2FcreateUiDefinition.json)
+[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FCloudMile-Product%2Flumiture-cloud-onboard%2Fv1.0.0%2Fazure%2Fea-push%2Fdeploy%2Fazuredeploy.json/createUIDefinitionUri/https%3A%2F%2Fraw.githubusercontent.com%2FCloudMile-Product%2Flumiture-cloud-onboard%2Fv1.0.0%2Fazure%2Fea-push%2Fdeploy%2FcreateUiDefinition.json)
 
 按鈕會在 Azure 入口網站開啟表單。一次部署就會建立全部資源：Function App 與程式、身分與角色、設定、專用的 Storage Account、記錄，以及 Event Grid 訂閱。不需要命令列，也不需要 Python。
 
@@ -84,14 +84,14 @@ Cost Management 匯出 ──► 貴司 Storage Account ──(Event Grid: BlobC
 - 訂閱已註冊下列資源提供者：`Microsoft.Web`、`Microsoft.Storage`、`Microsoft.EventGrid`、`Microsoft.ManagedIdentity`、`Microsoft.Insights`、`Microsoft.OperationalInsights`，使用 VNet 時另需 `Microsoft.App` 與 `Microsoft.Network`。註冊需要訂閱層級的權限，只有資源群組的權限不夠。
 - 若貴司的 Azure Policy 要求標籤，請以命令列部署並傳入 `tags`：表單沒有這個欄位。
 
-按鈕使用已發布的版本 `ea-push-v1.1.0`，不是最新的程式碼。若要先檢查程式套件，請從該 release 下載，並比對其中列出的 SHA-256。[`deploy/requirements.lock`](deploy/requirements.lock) 列出套件內所有第三方套件的確切版本與雜湊值。部署過程本身不會比對 SHA-256；若需要這項保證，請自行存放已比對過的套件，以命令列部署時用 `packageUri` 指定網址。該網址不可包含權杖（例如 SAS），因為部署歷程會顯示它。
+按鈕使用已發布的版本 `v1.0.0`，不是最新的程式碼。若要先檢查程式套件，請從該 release 下載，並比對其中列出的 SHA-256。[`deploy/requirements.lock`](deploy/requirements.lock) 列出套件內所有第三方套件的確切版本與雜湊值。部署過程本身不會比對 SHA-256；若需要這項保證，請自行存放已比對過的套件，以命令列部署時用 `packageUri` 指定網址。該網址不可包含權杖（例如 SAS），因為部署歷程會顯示它。
 
 **檢查設定**
 
 [`deploy/check.sh`](deploy/check.sh) 可找出常見問題。它只讀取、不做任何變更，也不會顯示 secret，因此可以將輸出結果提供給 LumiTure。
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/CloudMile-Product/lumiture-cloud-onboard/ea-push-v1.1.0/azure/ea-push/deploy/check.sh
+curl -fsSLO https://raw.githubusercontent.com/CloudMile-Product/lumiture-cloud-onboard/v1.0.0/azure/ea-push/deploy/check.sh
 # 部署前，在 Azure Cloud Shell 執行。不使用 VNet 時省略 -f、-p、-z。
 bash check.sh before -g <資源群組> -n <Function 名稱> -s <匯出 Storage Account> -c <container> -v <Key Vault> \
   -f <Function 子網路 ID> -p <private endpoint 子網路 ID> -z <DNS 區域 ID>
@@ -175,7 +175,7 @@ FOCUS_SOURCE_PREFIX=<FOCUS 匯出的對應路徑，例如 cost/daily-focus-cost/
 FN=<全域唯一的 Function App 名稱>
 FN_STORAGE=<Function 主機用的新 Storage Account 名稱>
 
-git clone --branch ea-push-v1.1.0 --depth 1 https://github.com/CloudMile-Product/lumiture-cloud-onboard.git
+git clone --branch v1.0.0 --depth 1 https://github.com/CloudMile-Product/lumiture-cloud-onboard.git
 cd lumiture-cloud-onboard/azure/ea-push
 
 # 0. 資源提供者（每個訂閱一次；已註冊則不影響）
