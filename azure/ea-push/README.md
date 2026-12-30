@@ -84,7 +84,7 @@ The button opens a form in the Azure portal. One deployment creates everything: 
 - The subscription has these resource providers registered: `Microsoft.Web`, `Microsoft.Storage`, `Microsoft.EventGrid`, `Microsoft.ManagedIdentity`, `Microsoft.Insights`, `Microsoft.OperationalInsights`, and with a VNet also `Microsoft.App` and `Microsoft.Network`. Registering them needs rights on the subscription, not only on a resource group.
 - If your Azure Policy requires tags, deploy from the command line and pass `tags`: the form has no field for them.
 
-The button uses the released version `ea-push-v1.1.0`, not the latest code. To review the package first, download it from that release and compare it with the SHA-256 listed there. You can also host your own copy and pass its URL as `packageUri` on the command line. That URL must not contain a token (such as a SAS), because the deployment history shows it.
+The button uses the released version `ea-push-v1.1.0`, not the latest code. To review the package first, download it from that release and compare it with the SHA-256 listed there. [`deploy/requirements.lock`](deploy/requirements.lock) lists every third-party package in it, with exact versions and hashes. The deployment itself does not check the SHA-256: if you need that guarantee, host the copy you checked and pass its URL as `packageUri` on the command line. That URL must not contain a token (such as a SAS), because the deployment history shows it.
 
 **Check the setup**
 
@@ -153,6 +153,8 @@ az deployment group create -g <resource group> --template-file deploy/azuredeplo
 ```
 
 Add `exportStorageResourceGroup` or `keyVaultResourceGroup` when the storage account or the vault is in another resource group. `existingSystemTopicName` takes the name of an existing system topic.
+
+For [storage without public access](#storage-without-public-access), also add `functionSubnetId` and `privateEndpointSubnetId`, and `blobPrivateDnsZoneId` when the DNS zone already exists. As in the form, no private endpoint is created for the export storage account by default. Add `createExportPrivateEndpoint=true` only when the account has none and the VNet cannot reach it.
 
 All parameters are described in [`deploy/main.bicep`](deploy/main.bicep).
 

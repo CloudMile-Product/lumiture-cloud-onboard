@@ -6,7 +6,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.44.1.10279",
-      "templateHash": "13133266742578968337"
+      "templateHash": "11410954195781442065"
     }
   },
   "functions": [
@@ -179,9 +179,9 @@
     },
     "createExportPrivateEndpoint": {
       "type": "bool",
-      "defaultValue": true,
+      "defaultValue": false,
       "metadata": {
-        "description": "Create a private endpoint for the export storage account. Turn off when the VNet can already reach it."
+        "description": "Create a private endpoint for the export storage account. Set it to true only when the account has none and the VNet cannot reach it: a second one replaces the shared DNS record."
       }
     },
     "blobPrivateDnsZoneId": {
