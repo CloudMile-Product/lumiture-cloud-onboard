@@ -498,9 +498,7 @@ def _split_and_publish(source: Source, dest: Destination, cfg: Config, run: RunI
     record = json.dumps({"generation": run.generation, "source": run.trigger,
                          "source_modified": run.source_modified.isoformat(),
                          "allowlist": _allowlist_key(cfg), "complete": not absent}).encode()
-    # Nothing published and some IDs unreadable may be a format problem: leave it open so a replay looks again.
-    if split.files or not split.rows_without_subscription:
-        _write_run_record(dest, _run_record_name(cfg, run.month), record, run)
+    _write_run_record(dest, _run_record_name(cfg, run.month), record, run)
     return {
         "source_parts": len(run.parts),
         "rows_read": split.rows_read,
