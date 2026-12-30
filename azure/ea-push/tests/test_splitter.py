@@ -697,12 +697,13 @@ def test_each_export_has_its_own_lock():
     assert names == [f"{TENANT}/_locks/daily-actual-cost.lock", f"{TENANT}/_locks/daily-focus-cost.lock"]
 
 
-def test_run_that_published_nothing_is_not_recorded_as_done():
+def test_focus_run_without_any_readable_id_is_downloaded_only_once():
     dest = MemDest()
-    process_manifest(_focus_source(["", "unreadable"]), dest, FOCUS_CFG, FOCUS_MANIFEST, T0)
-    assert not any("/_runs/" in n for n in dest.blobs)
-    again = process_manifest(_focus_source(["", "unreadable"]), dest, FOCUS_CFG, FOCUS_MANIFEST, T0)
-    assert again["rows_without_subscription"] == 2
+    first = process_manifest(_focus_source(["", "unreadable"]), dest, FOCUS_CFG, FOCUS_MANIFEST, T0)
+    assert first["rows_without_subscription"] == 2
+    src = CountingSource(_focus_source(["", "unreadable"]).blobs)
+    assert process_manifest(src, dest, FOCUS_CFG, FOCUS_MANIFEST, T0)["subscriptions"] == "already published"
+    assert src.opened == [FOCUS_MANIFEST]
 
 
 @pytest.mark.parametrize("trigger,cost_type", [(MANIFEST, "daily-actual-cost"), (FOCUS_MANIFEST, FOCUS)])
@@ -724,6 +725,33 @@ def test_run_without_any_allowed_subscription_is_downloaded_only_once():
     src = CountingSource(_focus_source([SUB_C]).blobs)
     assert process_manifest(src, dest, FOCUS_CFG, FOCUS_MANIFEST, T0)["subscriptions"] == "already published"
     assert src.opened == [FOCUS_MANIFEST]
+
+
+def test_blank_ids_beside_other_subscriptions_do_not_cause_a_second_download():
+    part = f"{RUN}/part_0_0001.csv"
+    blobs = {part: _csv([_row(SUB_C, 1, "rg", 1), _row("", 2, "", 9)]),
+             MANIFEST: json.dumps({"dataRowCount": 2, "blobs": [{"blobName": part}]}).encode()}
+    dest = MemDest()
+    assert process_manifest(MemSource(blobs), dest, CFG, MANIFEST, T0)["rows_without_subscription"] == 1
+    src = CountingSource(blobs)
+    assert process_manifest(src, dest, CFG, MANIFEST, T0)["subscriptions"] == "already published"
+    assert src.opened == [MANIFEST]
+
+
+def test_newer_run_with_only_blank_ids_does_not_block_an_older_run():
+    newer = f"{PREFIX}20261201-20261231/run-newer"
+    blobs = {f"{newer}/part.csv": _csv([_row("", 1, "", 9)]),
+             f"{newer}/manifest.json": json.dumps(
+                 {"dataRowCount": 1, "blobs": [{"blobName": f"{newer}/part.csv"}]}).encode()}
+    dest = MemDest()
+    process_manifest(MemSource(blobs), dest, CFG, f"{newer}/manifest.json", T0 + timedelta(hours=1))
+    process_manifest(_source(), dest, CFG, MANIFEST, T0)
+    pointer = f"{TENANT}/{SUB_A}/202612/daily-actual-cost/_current.json"
+    published = dest.blobs[pointer]
+    src = CountingSource(blobs)
+    process_manifest(src, dest, CFG, f"{newer}/manifest.json", T0 + timedelta(hours=1))
+    assert src.opened == [f"{newer}/manifest.json"]
+    assert dest.blobs[pointer] == published
 
 
 def test_scheduled_cli_continues_to_later_months_of_the_same_export():
